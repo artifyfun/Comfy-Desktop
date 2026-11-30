@@ -3,14 +3,17 @@ import type { IpcMainInvokeEvent } from 'electron'
 
 import { loadedAppPage } from '../../apps/appPageView'
 import type { LoadedAppPage } from '../../apps/appPageView'
+import type { PageTestGroup } from '../../apps/pageTest'
 import { appsPageAdmits, isAppsPageSender, liveAppsPages } from '../../apps/appsPages'
 import { onRunsChanged } from '../../apps/localAppEvents'
 import { localDownload, localFetch, localState, startLocal } from '../../apps/localComfy'
+import { machine } from '../../apps/machine'
 import { localBuilds, localBuildsForEach, openInComfy } from '../../apps/openInComfy'
 import type {
   ComfyDesktopLocalBuild,
   ComfyDesktopLocalComfy,
   ComfyDesktopLocalDownload,
+  ComfyDesktopMachine,
   ComfyDesktopOpenInComfy
 } from '../../../types/comfyDesktopBridge'
 import * as i18n from '../i18n'
@@ -22,7 +25,8 @@ export const APPS_LOCAL_CHANNELS = {
   download: 'apps-local:download',
   openInComfy: 'apps-local:open-in-comfy',
   builds: 'apps-local:builds',
-  buildsChanged: 'apps-local:builds-changed'
+  buildsChanged: 'apps-local:builds-changed',
+  machine: 'apps-local:machine'
 } as const
 
 let latestAnnouncement = 0
@@ -52,6 +56,7 @@ async function isFromAppsPage(event: IpcMainInvokeEvent): Promise<boolean> {
 
 interface Caller {
   appId: string | null
+  pageTest: PageTestGroup | null
 }
 
 function isSamePage(now: LoadedAppPage | null, sent: LoadedAppPage | null): boolean {
@@ -62,7 +67,7 @@ async function callerUnchanged(event: IpcMainInvokeEvent): Promise<Caller | null
   const sentFrom = loadedAppPage(event.sender)
   if (!(await isFromAppsPage(event))) return null
   if (!isSamePage(loadedAppPage(event.sender), sentFrom)) return null
-  return { appId: sentFrom?.appId ?? null }
+  return { appId: sentFrom?.appId ?? null, pageTest: sentFrom?.pageTest ?? null }
 }
 
 function notOffered(): ComfyDesktopLocalComfy {
@@ -76,13 +81,13 @@ export function registerAppsLocalHandlers(): void {
 
   ipcMain.handle(APPS_LOCAL_CHANNELS.start, async (event, want: unknown) => {
     const caller = await callerUnchanged(event)
-    return caller ? startLocal(event.sender, want, caller.appId) : notOffered()
+    return caller ? startLocal(event.sender, want, caller.appId, caller.pageTest) : notOffered()
   })
 
   ipcMain.handle(APPS_LOCAL_CHANNELS.fetch, async (event, request: unknown) => {
     const caller = await callerUnchanged(event)
     if (!caller) throw new Error(i18n.t('apps.local.notRunning'))
-    return localFetch(event.sender, request, caller.appId)
+    return localFetch(event.sender, request, caller.appId, caller.pageTest)
   })
 
   ipcMain.handle(
@@ -90,7 +95,7 @@ export function registerAppsLocalHandlers(): void {
     async (event, model: unknown): Promise<ComfyDesktopLocalDownload> => {
       const caller = await callerUnchanged(event)
       return caller
-        ? localDownload(event.sender, model, caller.appId)
+        ? localDownload(event.sender, model, caller.appId, caller.pageTest)
         : { state: 'failed', error: i18n.t('apps.local.notRunning') }
     }
   )
@@ -106,6 +111,11 @@ export function registerAppsLocalHandlers(): void {
   ipcMain.handle(APPS_LOCAL_CHANNELS.builds, async (event): Promise<ComfyDesktopLocalBuild[]> => {
     const caller = await callerUnchanged(event)
     return caller ? localBuilds(caller.appId) : []
+  })
+
+  ipcMain.handle(APPS_LOCAL_CHANNELS.machine, async (event): Promise<ComfyDesktopMachine> => {
+    if (!(await isFromAppsPage(event))) throw new Error('This page cannot ask about this computer.')
+    return machine()
   })
 
   onRunsChanged(() => void announceBuilds())

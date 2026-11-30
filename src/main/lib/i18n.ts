@@ -1,5 +1,6 @@
 import path from 'path'
 import fs from 'fs'
+import { brandMessages } from '../../shared/brandMessages'
 
 interface Messages {
   [key: string]: string | Messages
@@ -19,7 +20,7 @@ let messages: Messages = {}
 function loadLocaleFile(locale: string): Messages | null {
   const filePath = path.join(localesDir, `${locale}.json`)
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+    return brandMessages(JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Messages)
   } catch {
     return null
   }

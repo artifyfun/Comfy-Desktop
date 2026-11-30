@@ -30,9 +30,11 @@ import { getComfyInjectScriptSource } from './comfyInject'
 
 const DASHBOARD_PAGE_PANELS: ReadonlyMap<unknown, ComfyPanelKey> = new Map([
   ['home', 'comfy'],
+  ['workflows', 'comfy'],
   ['apps', 'comfy'],
   ['assets', 'comfy'],
   ['chooser', 'comfy'],
+  ['staff-apps', 'comfy'],
   ['benchmarks', 'benchmarks'],
   ['performance-test', 'performance-test']
 ])
