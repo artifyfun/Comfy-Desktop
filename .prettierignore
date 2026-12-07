@@ -10,7 +10,11 @@ scripts/wb-*.mjs
 scripts/wb-*.cjs
 scripts/generate-icons.py
 scripts/verify-exe-icon.py
-packages/
+# 只忽略 fork 自有的前端包；packages/host-contract 与
+# packages/comfyui-desktop-bridge-types 是上游包，必须留在这里面 —— 否则
+# bridge-types:gen 的 prettier --write 会被静默跳过，产生的 d.ts 与仓库内
+# 已格式化版本永远不一致，bridge-types:check 恒红。
+packages/frontend/
 src/main/artifylab/public/
 src/main/artifylab/vendor/
 out/

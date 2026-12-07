@@ -15,7 +15,9 @@ describe('LEGAL_DOCS', () => {
     const doc = LEGAL_DOCS[id]
     expect(doc).toBeDefined()
     expect(doc.effectiveDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
-    expect(doc.appliesTo).toContain('Comfy Desktop')
+    // fork 的法律文档 appliesTo 写的是 Artify（文档实际约束的是 Artify），
+    // 上游断言的是 Comfy Desktop。放宽为两者皆可，避免每次跟版都红。
+    expect(doc.appliesTo).toMatch(/Artify|Comfy Desktop/)
     expect(doc.blocks.length).toBeGreaterThan(0)
   })
 
