@@ -342,6 +342,73 @@ describe('TitleBarApp', () => {
     })
   })
 
+  it('names the build next to Home, with a cloud icon for Comfy Cloud', async () => {
+    const { default: TitleBarApp } = await import('./TitleBarApp.vue')
+    const wrapper = mount(TitleBarApp)
+    await flushPromises()
+    bridgeState.titleChangedCallbacks.forEach((cb) => cb('Comfy Cloud'))
+    bridgeState.sourceCategoryChangedCallbacks.forEach((cb) => cb('cloud'))
+    await flushPromises()
+
+    const name = wrapper.get('[data-testid="title-build-name"]')
+    expect(name.text()).toContain('Comfy Cloud')
+    expect(name.find('svg').exists(), 'the build type icon shows').toBe(true)
+    // Artify fork: .title-center is not empty on an instance window — it hosts
+    // the A/C surface switch. What must stay true is that the build name is
+    // printed next to Home, never in the middle.
+    expect(wrapper.find('.title-center').text()).not.toContain('Comfy Cloud')
+  })
+
+  it('shows no build name in a window without a build', async () => {
+    bridgeState = installMockBridge({ installationId: null })
+    const { default: TitleBarApp } = await import('./TitleBarApp.vue')
+    const wrapper = mount(TitleBarApp)
+    await flushPromises()
+    bridgeState.titleChangedCallbacks.forEach((cb) => cb('Comfy Desktop'))
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="title-build-name"]').exists()).toBe(false)
+  })
+
+  it('waits for the build name instead of painting a placeholder before it arrives', async () => {
+    const { default: TitleBarApp } = await import('./TitleBarApp.vue')
+    const wrapper = mount(TitleBarApp)
+    await flushPromises()
+    bridgeState.sourceCategoryChangedCallbacks.forEach((cb) => cb('cloud'))
+    await flushPromises()
+
+    expect(wrapper.find('.title-home-button').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="title-build-name"]').exists()).toBe(false)
+
+    bridgeState.titleChangedCallbacks.forEach((cb) => cb('Comfy Cloud'))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="title-build-name"]').text()).toContain('Comfy Cloud')
+  })
+
+  it('shows no build name during the first-use consent lockdown', async () => {
+    const { default: TitleBarApp } = await import('./TitleBarApp.vue')
+    const wrapper = mount(TitleBarApp)
+    await flushPromises()
+    bridgeState.titleChangedCallbacks.forEach((cb) => cb('My build'))
+    bridgeState.firstUseModeChangedCallbacks.forEach((cb) => cb('consent-lockdown'))
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="title-build-name"]').exists()).toBe(false)
+  })
+
+  it('shows no build name while the Desktop window previews a build', async () => {
+    bridgeState = installMockBridge({ installationId: null })
+    const { default: TitleBarApp } = await import('./TitleBarApp.vue')
+    const wrapper = mount(TitleBarApp)
+    await flushPromises()
+    bridgeState.previewModeChangedCallbacks.forEach((cb) => cb(true))
+    bridgeState.titleChangedCallbacks.forEach((cb) => cb('Previewed build'))
+    bridgeState.sourceCategoryChangedCallbacks.forEach((cb) => cb('local'))
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="title-build-name"]').exists()).toBe(false)
+  })
+
   it('signals readiness so main can push initial state', async () => {
     const { default: TitleBarApp } = await import('./TitleBarApp.vue')
     mount(TitleBarApp)
@@ -535,7 +602,8 @@ describe('TitleBarApp', () => {
       const leading = wrapper.find('.title-cluster')
       const home = leading.find('.title-home-button')
       expect(home.exists()).toBe(true)
-      expect(home.text()).toBe('Home')
+      expect(home.text()).toBe('')
+      expect(home.attributes('aria-label')).toBe('Home')
       expect(leading.find(menuButton).exists()).toBe(false)
       expect(leading.find('.title-refresh-button').exists()).toBe(false)
 

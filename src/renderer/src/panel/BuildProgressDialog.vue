@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, ChevronDown, LoaderCircle, OctagonAlert, X } from '@lucide/vue'
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  Cloud,
+  Copy,
+  LoaderCircle,
+  OctagonAlert,
+  RotateCcw,
+  TriangleAlert,
+  X
+} from '@lucide/vue'
 import Button from '@comfyorg/design-system/button/Button'
 import DesktopDialogSurface from '../components/ui/DesktopDialogSurface.vue'
 import {
@@ -16,8 +27,12 @@ import { progressStatusText, progressStepName } from '../lib/progressStatusLabel
 import { useProgressStore } from '../stores/progressStore'
 import { useInstallationStore } from '../stores/installationStore'
 import { MODAL_TITLE_CLASS } from '../lib/modalTitle'
+import { installFailureReasonKey } from '../lib/installFailureReason'
+import { reportsOnlyCustomNodeFailures } from '../lib/customNodeFailure'
+import type { InstallFailure } from '../types/ipc'
+import type { Operation } from '../stores/progressStore'
 
-type StepState = 'done' | 'active' | 'failed' | 'pending'
+type StepState = 'done' | 'active' | 'warning' | 'failed' | 'pending'
 
 interface StepRow {
   phase: string
@@ -52,8 +67,44 @@ const BUILD_PROGRESS_VIDEOS = [
 ] as const
 const LOG_TAIL_CHARS = 20_000
 
+const STEP_LABEL_CLASS: Record<StepState, string> = {
+  active: 'text-foreground',
+  failed: 'text-destructive',
+  warning: 'text-warning',
+  done: 'text-muted-foreground',
+  pending: 'text-subtle-foreground'
+}
+const STEP_DETAIL_CLASS: Record<StepState, string> = {
+  ...STEP_LABEL_CLASS,
+  active: 'text-subtle-foreground',
+  done: 'text-subtle-foreground'
+}
+
+function progressStepState(
+  index: number,
+  activeIndex: number,
+  { failed, warned, settled }: { failed: boolean; warned: boolean; settled: boolean }
+): StepState {
+  if (activeIndex < 0 || index > activeIndex) return 'pending'
+  if (index === activeIndex && failed) return 'failed'
+  if (warned) return 'warning'
+  return index < activeIndex || settled ? 'done' : 'active'
+}
+
+function endedWithStepWarnings(
+  current: Operation | null,
+  reportsOnlyNodeFailures: (message: string) => boolean
+): boolean {
+  if (!current?.finished || !current.error || !current.steps?.length) return false
+  if (!reportsOnlyNodeFailures(current.error)) return false
+  const lastPhase = current.steps.at(-1)?.phase
+  if (!lastPhase || current.activePhase !== lastPhase) return false
+  if (!Object.values(current.phaseErrors).some(Boolean)) return false
+  return current.phaseErrors[lastPhase] === true || current.activePercent === 100
+}
+
 const { installationId } = defineProps<{ installationId: string }>()
-const emit = defineEmits<{ close: []; retry: [] }>()
+const emit = defineEmits<{ close: []; retry: []; reinstall: []; 'use-cloud': [] }>()
 
 const i18n = useI18n()
 const { t } = i18n
@@ -62,6 +113,10 @@ const installationStore = useInstallationStore()
 const confirmStopTask = useConfirmStopTask()
 
 const op = computed(() => progressStore.operations.get(installationId) ?? null)
+
+function reportsOnlyNodeFailures(message: string): boolean {
+  return reportsOnlyCustomNodeFailures(message, t)
+}
 const build = computed(() => installationStore.getById(installationId) ?? null)
 const logsRef = ref<HTMLElement | null>(null)
 const video = `./build-progress/${
@@ -69,10 +124,50 @@ const video = `./build-progress/${
 }.webm`
 const videoReady = ref(false)
 
+const savedFailure = ref<InstallFailure | null>(null)
+const savedFailureLoaded = ref(false)
+
+async function loadSavedFailure(): Promise<void> {
+  try {
+    savedFailure.value = await window.api.getInstallFailure(installationId)
+  } catch {
+    savedFailure.value = null
+  } finally {
+    savedFailureLoaded.value = true
+  }
+}
+
+function savedFailureSteps(saved: InstallFailure): StepRow[] {
+  const failedIndex = saved.steps.findIndex((step) => step.phase === saved.failedPhase)
+  if (failedIndex < 0) {
+    return [
+      {
+        phase: 'flat',
+        label: t('installProgress.failedTitle'),
+        state: 'failed',
+        percent: null,
+        detail: saved.message
+      }
+    ]
+  }
+  return saved.steps.map((step, index): StepRow => {
+    const state: StepState =
+      index < failedIndex ? 'done' : index > failedIndex ? 'pending' : 'failed'
+    return {
+      phase: step.phase,
+      label: progressStepName(step, i18n),
+      state,
+      percent: null,
+      detail: state === 'failed' ? saved.message : ''
+    }
+  })
+}
+
 const steps = computed<StepRow[]>(() => {
   const current = op.value
-  if (!current) return []
-  const failed = current.finished && !!current.error
+  if (!current) return savedFailure.value ? savedFailureSteps(savedFailure.value) : []
+  const withWarnings = endedWithStepWarnings(current, reportsOnlyNodeFailures)
+  const failed = current.finished && !!current.error && !withWarnings
   if (!current.steps?.length) {
     return [
       {
@@ -86,24 +181,21 @@ const steps = computed<StepRow[]>(() => {
   }
   const activeIndex = current.steps.findIndex((step) => step.phase === current.activePhase)
   return current.steps.map((step, index): StepRow => {
-    const state: StepState =
-      activeIndex < 0
-        ? 'pending'
-        : index < activeIndex
-          ? 'done'
-          : index > activeIndex
-            ? 'pending'
-            : failed || current.phaseErrors[step.phase]
-              ? 'failed'
-              : 'active'
+    const state = progressStepState(index, activeIndex, {
+      failed,
+      warned: current.phaseErrors[step.phase] === true,
+      settled: withWarnings
+    })
     const label = progressStepName(step, i18n)
     const status = progressStatusText(current.lastStatus[step.phase], i18n)
     const detail =
       state === 'failed'
         ? current.error || status
-        : state === 'active' && status && ![step.phase, step.label, label].includes(status)
+        : state === 'warning'
           ? status
-          : ''
+          : state === 'active' && status && ![step.phase, step.label, label].includes(status)
+            ? status
+            : ''
     return {
       phase: step.phase,
       label,
@@ -116,6 +208,9 @@ const steps = computed<StepRow[]>(() => {
 })
 
 const failed = computed(() => !!op.value?.finished && !!op.value.error)
+const installedWithWarnings = computed(() =>
+  endedWithStepWarnings(op.value, reportsOnlyNodeFailures)
+)
 const launching = computed(() => op.value?.opKind === 'launch')
 const progress = computed(() => buildProgressOf(progressStore, installationId))
 const lastKind = ref<BuildProgressKind>('install')
@@ -126,24 +221,58 @@ watch(
   },
   { immediate: true }
 )
+const installFailed = computed(() =>
+  op.value
+    ? failed.value && !installedWithWarnings.value && op.value.opKind === 'install'
+    : build.value?.status === 'failed'
+)
+watch(
+  installFailed,
+  (nowFailed) => {
+    if (nowFailed) void loadSavedFailure()
+  },
+  { immediate: true }
+)
+const canRetryInstall = computed(() => installFailed.value && savedFailure.value !== null)
+const noFailureDetails = computed(
+  () => !op.value && savedFailureLoaded.value && savedFailure.value === null
+)
+const failureMessage = computed(() => op.value?.error ?? savedFailure.value?.message ?? '')
+const failureReason = computed(() => {
+  if (!installFailed.value) return ''
+  if (noFailureDetails.value) return t('installProgress.failedReason.noLogs')
+  if (!op.value && !savedFailure.value) return ''
+  return t(installFailureReasonKey(failureMessage.value, logText.value))
+})
+const emptyLogText = computed(() => {
+  if (!installFailed.value) return t('installProgress.starting')
+  return op.value || savedFailureLoaded.value ? t('installProgress.noLogsSaved') : ''
+})
+const hasCloudBuild = computed(() =>
+  installationStore.installations.some(
+    (inst) => inst.sourceId === 'cloud' || inst.sourceCategory === 'cloud'
+  )
+)
 const task = computed(() => operationTask(op.value?.title ?? ''))
 const title = computed(() => {
+  if (installFailed.value) return t('installProgress.failedTitle')
   if (launching.value) {
     return failed.value ? t('installProgress.launchFailedTitle') : t('home.buildStartingComfyUI')
   }
+  if (installedWithWarnings.value) return t('installProgress.installedWithWarningsTitle')
   if (lastKind.value === 'install') {
     return failed.value ? t('installProgress.failedTitle') : t('home.buildInstalling')
   }
   if (failed.value) return t('workingProgress.failedTitle', { task: task.value })
   return lastKind.value === 'update' ? t('updateProgress.status') : task.value
 })
-const canCancel = computed(() => progress.value?.cancellable !== false)
+const canCancel = computed(() => !!progress.value && progress.value.cancellable !== false)
 const cancelLabel = computed(() =>
   launching.value ? t('common.cancel') : t(cancelConfirmKey(lastKind.value))
 )
 const cancelling = computed(() => !!op.value?.cancelRequested)
 const logText = computed(() => {
-  const output = op.value?.terminalOutput ?? ''
+  const output = op.value ? op.value.terminalOutput : (savedFailure.value?.log ?? '')
   return output.length > LOG_TAIL_CHARS ? output.slice(-LOG_TAIL_CHARS) : output
 })
 
@@ -157,6 +286,20 @@ watch(
 
 const { terminalExpanded: logsOpen, handleTerminalScroll: followLogsWhileAtNewestLine } =
   useTerminalScroll(logsRef, () => logText.value)
+
+watch(
+  installFailed,
+  (nowFailed) => {
+    if (nowFailed) logsOpen.value = true
+  },
+  { immediate: true }
+)
+
+async function copyLogs(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(logText.value)
+  } catch {}
+}
 
 async function cancel(): Promise<void> {
   if (launching.value) {
@@ -187,6 +330,20 @@ async function cancel(): Promise<void> {
               <h2 class="m-0 text-foreground" :class="MODAL_TITLE_CLASS">
                 {{ title }}
               </h2>
+              <p
+                v-if="installedWithWarnings"
+                class="m-0 mt-2 text-[13px]/5 whitespace-pre-line text-muted-foreground"
+                data-testid="build-progress-warnings"
+              >
+                {{ op?.error }}
+              </p>
+              <p
+                v-if="failureReason"
+                class="m-0 mt-2 text-[13px]/5 text-muted-foreground"
+                data-testid="build-progress-failure-reason"
+              >
+                {{ failureReason }}
+              </p>
               <ol
                 class="m-0 mt-[29px] flex list-none flex-col p-0"
                 data-testid="build-progress-steps"
@@ -217,6 +374,12 @@ async function cancel(): Promise<void> {
                       class="text-destructive"
                       aria-hidden="true"
                     />
+                    <TriangleAlert
+                      v-else-if="step.state === 'warning'"
+                      :size="14"
+                      class="text-warning"
+                      aria-hidden="true"
+                    />
                     <span
                       v-else
                       class="flex size-[21px] items-center justify-center rounded-full border border-[rgb(241_241_241/0.14)]"
@@ -231,15 +394,7 @@ async function cancel(): Promise<void> {
                     </span>
                   </span>
                   <span class="flex min-w-0 flex-col pt-0.5">
-                    <span
-                      class="text-[13px]/4"
-                      :class="{
-                        'text-foreground': step.state === 'active',
-                        'text-destructive': step.state === 'failed',
-                        'text-muted-foreground': step.state === 'done',
-                        'text-subtle-foreground': step.state === 'pending'
-                      }"
-                    >
+                    <span class="text-[13px]/4" :class="STEP_LABEL_CLASS[step.state]">
                       <span data-testid="build-progress-step-name">{{ step.label }}</span><span
                         v-if="step.percent !== null"
                         class="ml-[0.3em] text-muted-foreground"
@@ -249,9 +404,7 @@ async function cancel(): Promise<void> {
                     <span
                       v-if="step.detail"
                       class="mt-[5px] text-xs/[15px] break-words whitespace-pre-line"
-                      :class="
-                        step.state === 'failed' ? 'text-destructive' : 'text-subtle-foreground'
-                      "
+                      :class="STEP_DETAIL_CLASS[step.state]"
                       data-testid="build-progress-step-detail"
                     >
                       {{ step.detail }}
@@ -261,7 +414,10 @@ async function cancel(): Promise<void> {
               </ol>
             </div>
 
-            <div class="size-[272px] shrink-0 overflow-hidden rounded-xl bg-[#161619]">
+            <div
+              v-if="!installFailed"
+              class="min-h-[272px] w-[272px] shrink-0 overflow-hidden rounded-xl bg-[#161619]"
+            >
               <video
                 class="size-full object-cover transition-opacity duration-200 motion-reduce:transition-none"
                 :class="videoReady ? 'opacity-100' : 'opacity-0'"
@@ -303,15 +459,65 @@ async function cancel(): Promise<void> {
             tabindex="0"
             data-testid="build-progress-logs"
             @scroll="followLogsWhileAtNewestLine"
-            >{{ logText || t('installProgress.starting') }}</pre>
+            >{{ logText || emptyLogText }}</pre>
+          <Button
+            v-if="installFailed && logsOpen && logText"
+            type="button"
+            variant="secondary"
+            size="unset"
+            class="mt-3 h-7 w-fit gap-1.5 rounded-lg bg-[rgb(244_244_244/0.09)] px-2.5 text-xs/4 font-normal text-foreground"
+            data-testid="build-progress-copy-logs"
+            @click="copyLogs"
+          >
+            <Copy :size="12" aria-hidden="true" />
+            {{ t('common.copy') }}
+          </Button>
         </div>
 
         <div
-          v-if="failed || canCancel"
+          v-if="installFailed || failed || canCancel"
           class="flex shrink-0 items-center gap-2 border-t border-solid border-neutral-100/8 px-5 py-4"
           data-testid="build-progress-footer"
         >
-          <template v-if="failed">
+          <template v-if="installFailed">
+            <Button
+              type="button"
+              variant="muted-textonly"
+              size="unset"
+              class="h-9 shrink-0 gap-1.5 px-2 text-[13px]/4 font-normal text-muted-foreground hover:text-foreground"
+              data-testid="build-progress-back"
+              @click="emit('close')"
+            >
+              <ArrowLeft :size="13" aria-hidden="true" />
+              {{ t('common.back') }}
+            </Button>
+            <Button
+              v-if="hasCloudBuild"
+              type="button"
+              variant="secondary"
+              size="unset"
+              class="ml-auto h-9 shrink-0 gap-1.5 rounded-[10px] bg-[rgb(244_244_244/0.09)] px-[17px] text-[13px]/4 font-normal text-foreground"
+              data-testid="build-progress-use-cloud"
+              @click="emit('use-cloud')"
+            >
+              <Cloud :size="13" aria-hidden="true" />
+              {{ t('installProgress.useCloudInstead') }}
+            </Button>
+            <Button
+              v-if="canRetryInstall"
+              type="button"
+              variant="inverted"
+              size="unset"
+              class="h-9 shrink-0 gap-1.5 rounded-[10px] px-[17px] text-[13px]/4 font-normal"
+              :class="!hasCloudBuild && 'ml-auto'"
+              data-testid="build-progress-reinstall"
+              @click="emit('reinstall')"
+            >
+              <RotateCcw :size="13" aria-hidden="true" />
+              {{ t('installProgress.startAgain') }}
+            </Button>
+          </template>
+          <template v-else-if="failed">
             <Button
               type="button"
               variant="secondary"

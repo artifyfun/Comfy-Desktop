@@ -3,6 +3,8 @@ import * as ipc from '../lib/ipc'
 import { getAppVersion } from '../lib/ipc'
 import { attachSessionDownloadHandler } from '../lib/comfyDownloadManager'
 import { getModelDownloadContentScript } from '../lib/comfyContentScript'
+import { runGateScript } from '../lib/comfyRunGateScript'
+import { hasRunGate, runGateState } from '../catalog/runGate'
 import { getComfyTerminalContentScript } from '../lib/comfyTerminalContentScript'
 import { getComfyInjectScriptSource } from './comfyInject'
 import { getMcpSidebarContentScript } from '../lib/mcpSidebarContentScript'
@@ -331,6 +333,11 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
         .executeJavaScript(comfyInjectJs)
         .catch((e) => console.warn('[artify-inject] executeJavaScript failed:', e))
     }
+    // Upstream run gate: the "starting" overlay ComfyUI shows until the run
+    // reaches the canvas. Injected last so it sits above the page content.
+    if (isLocal && hasRunGate(installationId)) {
+      comfyContents.executeJavaScript(runGateScript(runGateState(installationId))).catch(() => {})
+    }
     if (isLocal && TERMINAL_INJECTION_SOURCE_IDS.has(installation.sourceId)) {
       comfyContents.executeJavaScript(getComfyTerminalContentScript()).catch(() => {})
       // Local MCP sidebar icon. Same install gate as the terminal.
@@ -369,7 +376,10 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
   const navigator = navigatorFor(entry)
   navigator.attach({
     reloadUrl: () => cloudReloadUrl(entry.comfyUrl || comfyUrl, comfyContents.getURL()),
-    mayReload: () => entry.installationId !== null && !fx.relaunchStates.has(entry.installationId)
+    mayReload: () =>
+      entry.installationId !== null &&
+      entry.comfyUrl !== '' &&
+      !fx.relaunchStates.has(entry.installationId)
   })
   const onBeforeInputEvent = (e: Electron.Event, input: Electron.Input): void => {
     if (input.type !== 'keyDown') return
@@ -470,7 +480,7 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
 
   attachSessionDownloadHandler(comfyContents.session)
 
-  navigator.startOpening(comfyUrl)
+  if (comfyUrl) navigator.startOpening(comfyUrl)
 
   entry._installCleanup = (): void => {
     if (entry._installCleanup === null) return

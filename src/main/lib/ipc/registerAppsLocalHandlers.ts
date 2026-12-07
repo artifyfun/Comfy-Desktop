@@ -6,23 +6,35 @@ import type { LoadedAppPage } from '../../apps/appPageView'
 import type { PageTestGroup } from '../../apps/pageTest'
 import { appsPageAdmits, isAppsPageSender, liveAppsPages } from '../../apps/appsPages'
 import { onRunsChanged } from '../../apps/localAppEvents'
-import { localDownload, localFetch, localState, startLocal } from '../../apps/localComfy'
+import {
+  cancelLocalDownload,
+  localDownload,
+  localFetch,
+  localState,
+  startLocal
+} from '../../apps/localComfy'
 import { machine } from '../../apps/machine'
+import { updateLocal } from '../../apps/updateLocal'
 import { localBuilds, localBuildsForEach, openInComfy } from '../../apps/openInComfy'
 import type {
   ComfyDesktopLocalBuild,
   ComfyDesktopLocalComfy,
   ComfyDesktopLocalDownload,
+  ComfyDesktopLocalUpdate,
   ComfyDesktopMachine,
   ComfyDesktopOpenInComfy
-} from '../../../types/comfyDesktopBridge'
+} from '@comfyorg/desktop-host-contract/src/types/comfyDesktopBridge'
+import { DASHBOARD_WORKSPACE_SETTING } from '@comfyorg/desktop-host-contract/src/shared/workspaces'
+import { globalSettingsEvents } from '../globalSettingsEvents'
 import * as i18n from '../i18n'
 
 export const APPS_LOCAL_CHANNELS = {
   get: 'apps-local:get',
   start: 'apps-local:start',
+  update: 'apps-local:update',
   fetch: 'apps-local:fetch',
   download: 'apps-local:download',
+  cancelDownload: 'apps-local:cancel-download',
   openInComfy: 'apps-local:open-in-comfy',
   builds: 'apps-local:builds',
   buildsChanged: 'apps-local:builds-changed',
@@ -57,6 +69,7 @@ async function isFromAppsPage(event: IpcMainInvokeEvent): Promise<boolean> {
 interface Caller {
   appId: string | null
   pageTest: PageTestGroup | null
+  document: number | null
 }
 
 function isSamePage(now: LoadedAppPage | null, sent: LoadedAppPage | null): boolean {
@@ -67,7 +80,11 @@ async function callerUnchanged(event: IpcMainInvokeEvent): Promise<Caller | null
   const sentFrom = loadedAppPage(event.sender)
   if (!(await isFromAppsPage(event))) return null
   if (!isSamePage(loadedAppPage(event.sender), sentFrom)) return null
-  return { appId: sentFrom?.appId ?? null, pageTest: sentFrom?.pageTest ?? null }
+  return {
+    appId: sentFrom?.appId ?? null,
+    pageTest: sentFrom?.pageTest ?? null,
+    document: sentFrom?.document ?? null
+  }
 }
 
 function notOffered(): ComfyDesktopLocalComfy {
@@ -84,6 +101,20 @@ export function registerAppsLocalHandlers(): void {
     return caller ? startLocal(event.sender, want, caller.appId, caller.pageTest) : notOffered()
   })
 
+  ipcMain.handle(
+    APPS_LOCAL_CHANNELS.update,
+    async (event, request: unknown): Promise<ComfyDesktopLocalUpdate> => {
+      const page = loadedAppPage(event.sender)
+      const current = async (): Promise<boolean> =>
+        page !== null &&
+        !event.sender.isDestroyed() &&
+        (await isFromAppsPage(event)) &&
+        isSamePage(loadedAppPage(event.sender), page)
+      if (!(await current())) return { state: 'failed', error: i18n.t('apps.local.updateRefused') }
+      return updateLocal(event.sender, request, current)
+    }
+  )
+
   ipcMain.handle(APPS_LOCAL_CHANNELS.fetch, async (event, request: unknown) => {
     const caller = await callerUnchanged(event)
     if (!caller) throw new Error(i18n.t('apps.local.notRunning'))
@@ -95,8 +126,16 @@ export function registerAppsLocalHandlers(): void {
     async (event, model: unknown): Promise<ComfyDesktopLocalDownload> => {
       const caller = await callerUnchanged(event)
       return caller
-        ? localDownload(event.sender, model, caller.appId, caller.pageTest)
+        ? localDownload(event.sender, model, caller.appId, caller.pageTest, caller.document)
         : { state: 'failed', error: i18n.t('apps.local.notRunning') }
+    }
+  )
+
+  ipcMain.handle(
+    APPS_LOCAL_CHANNELS.cancelDownload,
+    async (event, model: unknown): Promise<boolean> => {
+      const caller = await callerUnchanged(event)
+      return caller ? cancelLocalDownload(event.sender, model, caller.document) : false
     }
   )
 
@@ -119,4 +158,7 @@ export function registerAppsLocalHandlers(): void {
   })
 
   onRunsChanged(() => void announceBuilds())
+  globalSettingsEvents.on('changed', (key: unknown) => {
+    if (key === DASHBOARD_WORKSPACE_SETTING) void announceBuilds()
+  })
 }

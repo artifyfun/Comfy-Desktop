@@ -13,7 +13,12 @@ import { useSessionStore } from '../stores/sessionStore'
 import { useProgressStore, type Operation } from '../stores/progressStore'
 import { __resetHomeTourForTest } from './home/useHomeTour'
 import { TELEMETRY_ACTION_EVENT_NAME, type TelemetryActionEventDetail } from '../lib/telemetry'
-import type { AppCard, CreditBalanceState, DashboardPage, Installation } from '../types/ipc'
+import type { CreditBalanceState, DashboardPage, Installation } from '../types/ipc'
+
+const catalogWorkflows = vi.hoisted(() => ({ enabled: true }))
+vi.mock('@comfyorg/desktop-host-contract/src/shared/catalogWorkflows', () => ({
+  catalogWorkflowsEnabled: () => catalogWorkflows.enabled
+}))
 
 function build(over: Partial<Installation> & { id: string; name: string }): Installation {
   return { sourceLabel: 'Standalone', sourceCategory: 'local', ...over }
@@ -31,19 +36,13 @@ const CLOUD = build({
 const NEW = build({ id: 'new', name: 'Video Lab', lastLaunchedAt: 300 })
 const TEAM = build({ id: 'team', name: 'Team Build', lastLaunchedAt: 400, workspaceId: 'ws-team' })
 
-const CHARACTER_SWAP: AppCard = {
-  id: 'character-swap',
-  title: 'Character Swap',
-  description: 'Put another character in a video.',
-  covers: []
-}
-
 const navigatePanel = vi.fn()
 const openGlobalSettings = vi.fn()
 const openPageInNewWindow = vi.fn()
 const refreshCreditBalance = vi.fn<() => Promise<CreditBalanceState>>()
 
 beforeEach(() => {
+  catalogWorkflows.enabled = true
   vi.clearAllMocks()
   window.localStorage.clear()
   refreshCreditBalance.mockResolvedValue({ status: 'signed_out' })
@@ -113,7 +112,7 @@ describe('AppSidebar', () => {
 
     expect(wrapper.findAll('nav button').map((row) => row.text())).toEqual([
       'Home',
-      'Workflows',
+      'Templates',
       'Apps',
       'Assets',
       'Builds',
@@ -122,6 +121,20 @@ describe('AppSidebar', () => {
     expect(wrapper.get('[data-testid="app-sidebar-new-build"]').attributes('aria-label')).toBe(
       'New build'
     )
+  })
+
+  it('leaves out the Workflows row while catalog workflows are turned off', async () => {
+    catalogWorkflows.enabled = false
+    const wrapper = await mountSidebar()
+
+    expect(wrapper.findAll('nav button').map((row) => row.text())).toEqual([
+      'Home',
+      'Apps',
+      'Assets',
+      'Builds',
+      ''
+    ])
+    expect(wrapper.find('[data-testid="app-sidebar-workflows"]').exists()).toBe(false)
   })
 
   it('marks Apps as the current page and opens it from its row', async () => {
@@ -138,9 +151,9 @@ describe('AppSidebar', () => {
   it('marks Workflows as the current page and opens it from its row', async () => {
     const wrapper = await mountSidebar('workflows')
 
-    expect(wrapper.findAll('[aria-current="page"]').map((row) => row.text())).toEqual(['Workflows'])
+    expect(wrapper.findAll('[aria-current="page"]').map((row) => row.text())).toEqual(['Templates'])
     expect(wrapper.get('[data-testid="app-sidebar-workflows"]').attributes('aria-label')).toBe(
-      'Workflows'
+      'Templates'
     )
 
     await wrapper.get('[data-testid="app-sidebar-workflows"]').trigger('click')
@@ -151,12 +164,11 @@ describe('AppSidebar', () => {
 
   it('keeps Apps marked while an app is open over Apps, not Workflows', async () => {
     const wrapper = mount(AppSidebar, {
-      props: { activePage: 'apps', appInProgress: CHARACTER_SWAP }
+      props: { activePage: 'apps' }
     })
     await flushPromises()
 
     expect(wrapper.findAll('[aria-current="page"]').map((row) => row.text())).toEqual(['Apps'])
-    expect(wrapper.find('[data-testid="app-sidebar-app-in-progress"]').exists()).toBe(false)
   })
 
   it('shows no Development row unless the staff list is shown', async () => {
@@ -166,16 +178,16 @@ describe('AppSidebar', () => {
     expect(wrapper.text()).not.toContain('Development')
   })
 
-  it('lists Development after Assets for staff, marks it current and opens it from its row', async () => {
+  it('lists Development after Apps, above My work, for staff, marks it current and opens it from its row', async () => {
     const wrapper = mount(AppSidebar, { props: { activePage: 'staff-apps', showStaffApps: true } })
     await flushPromises()
 
     expect(wrapper.findAll('nav button').map((row) => row.text())).toEqual([
       'Home',
-      'Workflows',
+      'Templates',
       'Apps',
-      'Assets',
       'Development',
+      'Assets',
       'Builds',
       ''
     ])
@@ -189,76 +201,11 @@ describe('AppSidebar', () => {
     expect(wrapper.emitted('navigate')).toEqual([['staff-apps']])
   })
 
-  it('names the app left open under Apps, and opens Apps on it', async () => {
-    const wrapper = mount(AppSidebar, {
-      props: { activePage: 'home', appInProgress: CHARACTER_SWAP }
-    })
-    await flushPromises()
-
-    expect(wrapper.findAll('nav button').map((row) => row.text())).toEqual([
-      'Home',
-      'Workflows',
-      'Apps',
-      'Character Swap',
-      'Assets',
-      'Builds',
-      ''
-    ])
-    const row = wrapper.get('[data-testid="app-sidebar-app-in-progress"]')
-    expect(row.attributes('aria-label')).toBe('Back to Character Swap')
-    expect(row.attributes('aria-current')).toBeUndefined()
-
-    await row.trigger('click')
-
-    expect(wrapper.emitted('open-app')).toEqual([[CHARACTER_SWAP]])
-    expect(wrapper.emitted('navigate')).toBeUndefined()
-    expect(navigatePanel).toHaveBeenCalledExactlyOnceWith('apps')
-  })
-
-  it('names an app left open from Development under Development, not Apps', async () => {
-    const wrapper = mount(AppSidebar, {
-      props: {
-        activePage: 'home',
-        appInProgress: CHARACTER_SWAP,
-        appHome: 'staff-apps',
-        showStaffApps: true
-      }
-    })
-    await flushPromises()
-
-    expect(wrapper.findAll('nav button').map((row) => row.text())).toEqual([
-      'Home',
-      'Workflows',
-      'Apps',
-      'Assets',
-      'Development',
-      'Character Swap',
-      'Builds',
-      ''
-    ])
-  })
-
-  it('leaves out the row for an app left open from Development while Development is shown', async () => {
-    const wrapper = mount(AppSidebar, {
-      props: {
-        activePage: 'staff-apps',
-        appInProgress: CHARACTER_SWAP,
-        appHome: 'staff-apps',
-        showStaffApps: true
-      }
-    })
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="app-sidebar-app-in-progress"]').exists()).toBe(false)
-  })
-
   it('marks Development on the rail while an app opened from Development is open', async () => {
     const wrapper = mount(AppSidebar, {
       props: {
         activePage: 'staff-apps',
         makeRoom: true,
-        appInProgress: CHARACTER_SWAP,
-        appHome: 'staff-apps',
         showStaffApps: true
       }
     })
@@ -273,56 +220,28 @@ describe('AppSidebar', () => {
     ).toBeUndefined()
   })
 
-  it('leaves out the row for the app left open while Apps itself is shown', async () => {
-    const wrapper = mount(AppSidebar, {
-      props: { activePage: 'apps', appInProgress: CHARACTER_SWAP }
-    })
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="app-sidebar-app-in-progress"]').exists()).toBe(false)
-  })
-
-  it('names the app left open in the tooltip of its row on the folded rail', async () => {
-    const wrapper = mount(AppSidebar, {
-      props: { activePage: 'assets', appInProgress: CHARACTER_SWAP }
-    })
-    await flushPromises()
-    expect(tooltipOf(wrapper, 'app-sidebar-app-in-progress')).toBeUndefined()
-
-    await wrapper.get('[data-testid="app-sidebar-toggle"]').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="app-sidebar-app-in-progress"]').text()).toBe('')
-    expect(tooltipOf(wrapper, 'app-sidebar-app-in-progress')).toBe('Back to Character Swap')
-  })
-
-  it('shows no app row with no app left open', async () => {
-    const none = await mountSidebar('home')
-    expect(none.find('[data-testid="app-sidebar-app-in-progress"]').exists()).toBe(false)
-  })
-
   it('folds to the rail while an app is open, lets the toggle reopen it, and keeps the saved choice', async () => {
     const wrapper = await mountSidebar('apps')
     const sidebar = wrapper.get('[data-testid="app-sidebar"]')
     expect(sidebar.attributes('data-collapsed')).toBe('false')
 
-    await wrapper.setProps({ makeRoom: true, appInProgress: CHARACTER_SWAP })
+    await wrapper.setProps({ makeRoom: true })
     expect(sidebar.attributes('data-collapsed')).toBe('true')
 
     await wrapper.get('[data-testid="app-sidebar-toggle"]').trigger('click')
     expect(sidebar.attributes('data-collapsed')).toBe('false')
 
-    await wrapper.setProps({ makeRoom: false, appInProgress: null })
+    await wrapper.setProps({ makeRoom: false })
     expect(sidebar.attributes('data-collapsed')).toBe('false')
     expect(window.localStorage.getItem('comfy.desktop.sidebar.collapsed')).not.toBe('true')
 
-    await wrapper.setProps({ makeRoom: true, appInProgress: CHARACTER_SWAP })
+    await wrapper.setProps({ makeRoom: true })
     expect(sidebar.attributes('data-collapsed')).toBe('true')
   })
 
   it('keeps the Desktop menu on the rail while an app is open', async () => {
     const wrapper = mount(AppSidebar, {
-      props: { activePage: 'apps', makeRoom: true, appInProgress: CHARACTER_SWAP }
+      props: { activePage: 'apps', makeRoom: true }
     })
     await flushPromises()
 
@@ -337,7 +256,7 @@ describe('AppSidebar', () => {
 
   it('marks the sidebar as in use while the keyboard is in it, but not for a mouse click', async () => {
     const wrapper = mount(AppSidebar, {
-      props: { activePage: 'apps', makeRoom: true, appInProgress: CHARACTER_SWAP },
+      props: { activePage: 'apps', makeRoom: true },
       attachTo: document.body
     })
     await flushPromises()
@@ -642,7 +561,7 @@ describe('AppSidebar', () => {
 
   it('shows the tooltip of a folded row when Tab moves onto it while an app is open', async () => {
     const wrapper = mount(AppSidebar, {
-      props: { activePage: 'apps', makeRoom: true, appInProgress: CHARACTER_SWAP },
+      props: { activePage: 'apps', makeRoom: true },
       attachTo: document.body
     })
     await flushPromises()
@@ -659,7 +578,7 @@ describe('AppSidebar', () => {
       await vi.waitFor(() => expect(shownTooltips()).not.toHaveLength(0))
       tooltipsOnTheWay.push(shownTooltips())
     }
-    expect(tooltipsOnTheWay).toEqual([['Home'], ['Workflows'], ['Apps']])
+    expect(tooltipsOnTheWay).toEqual([['Home'], ['Templates'], ['Apps']])
     wrapper.unmount()
   })
 
@@ -711,6 +630,94 @@ describe('AppSidebar', () => {
     )
   })
 
+  it('folds and unfolds from its right edge, which covers no button and leaves the toggle alone', async () => {
+    const wrapper = mount(AppSidebar, { props: { activePage: 'home' }, attachTo: document.body })
+    await flushPromises()
+    const sidebar = wrapper.get('[data-testid="app-sidebar"]')
+    const edge = wrapper.get('[data-testid="app-sidebar-edge"]').element
+
+    const checkEdge = (state: string) => {
+      const box = edge.getBoundingClientRect()
+      const toggle = wrapper.get('[data-testid="app-sidebar-toggle"]').element
+      expect(box.top, `${state}: the edge starts below the toggle`).toBeGreaterThanOrEqual(
+        toggle.getBoundingClientRect().bottom
+      )
+      expect(getComputedStyle(edge).cursor, `${state}: resize cursor`).toContain('col-resize')
+      const controls = sidebar.element.querySelectorAll('button, a, [role="button"]')
+      for (const control of controls) {
+        const r = control.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0 || control.closest('[inert]')) continue
+        const overlaps =
+          r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom
+        expect(overlaps, `${state}: the edge covers ${control.outerHTML.slice(0, 80)}`).toBe(false)
+      }
+    }
+
+    checkEdge('open')
+    await wrapper.get('[data-testid="app-sidebar-edge"]').trigger('click')
+    await flushPromises()
+    expect(sidebar.attributes('data-collapsed'), 'a click on the edge folds the sidebar').toBe(
+      'true'
+    )
+    await expect.poll(() => sidebar.element.getBoundingClientRect().width).toBe(64)
+    checkEdge('folded')
+
+    await wrapper.get('[data-testid="app-sidebar-edge"]').trigger('click')
+    await flushPromises()
+    expect(sidebar.attributes('data-collapsed'), 'a second click unfolds it').toBe('false')
+    wrapper.unmount()
+  })
+
+  it('groups Assets and then Builds under a My work caption, below Home, Workflows and Apps', async () => {
+    const wrapper = await mountSidebar('home', [build({ id: 'b1', name: 'ComfyUI' })])
+    const testIdsIn = (group: string) =>
+      wrapper
+        .get(`[data-testid="app-sidebar-group-${group}"]`)
+        .findAll('[data-testid^="app-sidebar-"]')
+        .map((el) => el.attributes('data-testid'))
+        .filter((id) => /^app-sidebar-(home|workflows|apps|assets|chooser|build-)/.test(id ?? ''))
+
+    expect(testIdsIn('main')).toEqual([
+      'app-sidebar-home',
+      'app-sidebar-workflows',
+      'app-sidebar-apps'
+    ])
+    expect(testIdsIn('my-work')).toEqual([
+      'app-sidebar-assets',
+      'app-sidebar-chooser',
+      'app-sidebar-build-b1'
+    ])
+    const myWork = wrapper.get('[data-testid="app-sidebar-group-my-work"]')
+    expect(myWork.attributes('role')).toBe('group')
+    expect(myWork.attributes('aria-label')).toBe('My work')
+    expect(wrapper.get('[data-testid="app-sidebar-group-my-work-heading"]').text()).toBe('My work')
+  })
+
+  it('swaps the My work caption for a divider on the folded rail without moving Assets or Builds', async () => {
+    const wrapper = mount(AppSidebar, { props: { activePage: 'home' }, attachTo: document.body })
+    await flushPromises()
+    const heading = () => wrapper.get('[data-testid="app-sidebar-group-my-work-heading"]')
+    const topOf = (testId: string) =>
+      wrapper.get(`[data-testid="${testId}"]`).element.getBoundingClientRect().top
+    const openAssets = topOf('app-sidebar-assets')
+    const openBuilds = topOf('app-sidebar-chooser')
+    expect(openAssets, 'Assets sits below the caption').toBeGreaterThanOrEqual(
+      heading().element.getBoundingClientRect().bottom
+    )
+
+    await wrapper.get('[data-testid="app-sidebar-toggle"]').trigger('click')
+    await flushPromises()
+
+    await expect.poll(() => heading().text(), 'no caption text on the folded rail').toBe('')
+    expect(
+      wrapper.find('[data-testid="app-sidebar-group-my-work-divider"]').exists(),
+      'a divider marks the group on the folded rail'
+    ).toBe(true)
+    await expect.poll(() => topOf('app-sidebar-assets'), 'Assets stays put').toBe(openAssets)
+    await expect.poll(() => topOf('app-sidebar-chooser'), 'Builds stays put').toBe(openBuilds)
+    wrapper.unmount()
+  })
+
   it('keeps the credits coin and the workspace avatar in place when the signed-in sidebar folds', async () => {
     refreshCreditBalance.mockResolvedValue({ status: 'ready', cents: 100 })
     ;(
@@ -738,13 +745,14 @@ describe('AppSidebar', () => {
 
     await wrapper.get('[data-testid="app-sidebar-toggle"]').trigger('click')
     await flushPromises()
-    await new Promise((resolve) => setTimeout(resolve, 400))
 
+    await expect.poll(creditsHeight, { message: 'credits row folded' }).toBe(44)
     expect([leftOf(coin), leftOf(avatar)], 'coin and avatar folded').toEqual(open)
-    expect(creditsHeight(), 'credits row folded').toBe(44)
     const short = wrapper.get('[data-testid="app-sidebar-credits-short"]').element
     expect(short.textContent?.trim()).toBe('211')
-    expect(getComputedStyle(short).opacity, 'short count visible').toBe('1')
+    await expect
+      .poll(() => getComputedStyle(short).opacity, { message: 'short count visible' })
+      .toBe('1')
     const shortBox = short.getBoundingClientRect()
     const creditsBox = wrapper
       .get('[data-testid="app-sidebar-credits"]')
@@ -1048,6 +1056,31 @@ describe('AppSidebar', () => {
       )
     })
 
+    it('says nothing failed when the only failures of a finished install were custom nodes', async () => {
+      Object.assign(window.api, {
+        onInstallProgress: vi.fn(() => () => {}),
+        onComfyOutput: vi.fn(() => () => {})
+      })
+      const wrapper = await mountSidebar('home', [OLD])
+      useProgressStore().startOperation({
+        installationId: OLD.id,
+        title: OLD.name,
+        opKind: 'install',
+        apiCall: () =>
+          Promise.resolve({
+            ok: false,
+            message:
+              "ComfyUI is installed, but these custom nodes couldn't be installed:\n• comfyui-impact-pack"
+          })
+      })
+      await flushPromises()
+      expect(useProgressStore().operations.get(OLD.id)?.finished).toBe(true)
+
+      const row = wrapper.get('[data-testid="app-sidebar-build-old"]')
+      expect(row.find('[data-testid="app-sidebar-dot-failed"]').exists()).toBe(false)
+      expect(tooltipOf(wrapper, 'app-sidebar-build-old')).toBe('Flux Sandbox')
+    })
+
     it('says a build crashed, with its exit code, rather than that it failed to start', async () => {
       useSessionStore().errorInstances.set(OLD.id, {
         installationName: OLD.name,
@@ -1119,11 +1152,12 @@ describe('AppSidebar', () => {
       expect(buildNames(wrapper)).toEqual([])
     })
 
-    it('says there are no builds yet when the workspace has none', async () => {
+    it('shows only the Builds row when the workspace has no builds', async () => {
       const wrapper = await mountSidebar('home', [TEAM])
 
       expect(buildNames(wrapper)).toEqual([])
-      expect(wrapper.get('[data-testid="app-sidebar-no-builds"]').text()).toBe('No builds yet')
+      expect(wrapper.text()).not.toContain('No builds yet')
+      expect(wrapper.find('[data-testid="app-sidebar-chooser"]').exists()).toBe(true)
     })
 
     it('keeps only the Builds icon on the rail', async () => {
@@ -1348,7 +1382,7 @@ describe('AppSidebar', () => {
       expect(wrapper.emitted('create')).toEqual([[OLD]])
     })
 
-    it('fills the picked build in the menu, with no check mark', async () => {
+    it('fills and checks the picked build in the menu', async () => {
       const wrapper = await mountSidebar('home', [OLD, CLOUD, NEW])
       await openCreateMenu(wrapper)
       buildOptions()[2]!.dispatchEvent(
@@ -1364,7 +1398,12 @@ describe('AppSidebar', () => {
         'true'
       ])
       expect(buildOptions()[2]!.className).toContain('data-[state=checked]:bg-muted')
-      expect(document.querySelector('[data-testid="menu-radio-item-check"]')).toBeNull()
+      expect(
+        buildOptions().map(
+          (option) => !!option.querySelector('[data-testid="menu-radio-item-check"]')
+        ),
+        'only the picked build shows the check'
+      ).toEqual([false, false, true])
     })
 
     it('opens its build once it is ready when pressed while it starts, and only once', async () => {

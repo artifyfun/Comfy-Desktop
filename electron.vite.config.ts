@@ -10,6 +10,8 @@ const { resolveDatadogReleaseVersion } = require('./scripts/datadog-release-vers
   resolveDatadogReleaseVersion: (env?: NodeJS.ProcessEnv) => string
 }
 
+const HOST_CONTRACT = '@comfyorg/desktop-host-contract'
+
 process.env.VITE_DATADOG_RUM_VERSION = resolveDatadogReleaseVersion(process.env)
 
 // Artify 品牌：locale 源文件保持上游原文（"Comfy Desktop"），在 renderer 的
@@ -36,6 +38,7 @@ export default defineConfig({
   main: {
     plugins: [tailwindcss()],
     build: {
+      externalizeDeps: { exclude: [HOST_CONTRACT] },
       sourcemap: 'hidden',
       rollupOptions: {
         external: ['node-pty']
@@ -44,6 +47,7 @@ export default defineConfig({
   },
   preload: {
     build: {
+      externalizeDeps: { exclude: [HOST_CONTRACT] },
       sourcemap: 'hidden',
       rollupOptions: {
         input: {

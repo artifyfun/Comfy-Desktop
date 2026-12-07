@@ -117,7 +117,7 @@ export function register(callbacks: RegisterCallbacks = {}): Promise<void> {
     try {
       desktopInfo = detectDesktopInstall()
     } catch (err) {
-      console.warn('[ipc] detectDesktopInstall failed (permission?):', (err as Error).message)
+      warnStartupWrite('detectDesktopInstall')(err)
     }
     if (desktopInfo) {
       installations

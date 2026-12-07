@@ -1,15 +1,21 @@
 import { ipcMain, shell, dialog, BrowserWindow } from 'electron'
 import type { WebContentsView } from 'electron'
 import { createWebContentsView } from '../lib/webContentsViewLifetime'
-import { OPEN_RUNNING_APP_CHANNEL, PICKER_SETTINGS_CHANNELS, POPUP_KIND } from '../../types/ipc'
+import {
+  OPEN_RUNNING_APP_CHANNEL,
+  PICKER_SETTINGS_CHANNELS,
+  POPUP_KIND,
+  RUNNING_APP_ITEM
+} from '@comfyorg/desktop-host-contract/src/types/ipc'
 import type {
   McpConfigInfo,
   PopupTheme,
   RunningApp,
+  TitleBarRunOverview,
   TitlePopupKind,
   TitlePopupMenuApp,
   TitlePopupMenuItem
-} from '../../types/ipc'
+} from '@comfyorg/desktop-host-contract/src/types/ipc'
 import { TITLEBAR_HEIGHT } from '../lib/titleBarOverlay'
 import { blurContentsBehindBackdrop, type BlurrableContents } from './backdropBlur'
 import {
@@ -52,6 +58,7 @@ import { getCachedGithubStarCount, getGithubStarCount } from '../lib/githubStars
 import {
   comfyWindows,
   findEntryByComfySender,
+  findEntryByHostWindow,
   findEntryByTitleBarSender,
   getEntryByInstallationId,
   hostInstallEvents,
@@ -61,15 +68,15 @@ import {
 } from '../host/registry'
 import { isLocalInstall } from '../host/localInstall'
 import type { ComfyPanelKey, ComfyWindowEntry } from '../host/registry'
-import { normaliseCategory, viewKindFor } from '../../shared/viewKind'
+import { normaliseCategory, viewKindFor } from '@comfyorg/desktop-host-contract/src/shared/viewKind'
 import {
   DASHBOARD_WORKSPACE_SETTING,
   PERSONAL_WORKSPACE_ID,
   installationWorkspaceId,
   isInstallationInWorkspace
-} from '../../shared/workspaces'
-import type { Category, ViewKind } from '../../shared/viewKind'
-import { lastUsedAt } from '../../shared/lastUsed'
+} from '@comfyorg/desktop-host-contract/src/shared/workspaces'
+import type { Category, ViewKind } from '@comfyorg/desktop-host-contract/src/shared/viewKind'
+import { lastUsedAt } from '@comfyorg/desktop-host-contract/src/shared/lastUsed'
 import { getTitleTooltipForParent, hideTitleTooltipPopup } from './titleTooltip'
 import { EmbeddedPopupView } from './embeddedPopupView'
 import { recordIpcInvocation } from '../lib/e2eOverrides'
@@ -111,6 +118,7 @@ export interface InstancePickerSnapshot {
   runningInstallationIds: string[]
   runningSessionStartedAt: Record<string, number>
   launchingInstallationIds: string[]
+  launchingSessionStartedAt: Record<string, number>
   unhostedLaunchingInstallationIds: string[]
   selectedInstallationId: string | null
   pickerSelectionEpoch: number
@@ -175,6 +183,7 @@ interface BuildInstancePickerSnapshotArgs {
   runningInstallationIds: string[]
   runningSessionStartedAt?: Record<string, number>
   launchingInstallationIds: string[]
+  launchingSessionStartedAt?: Record<string, number>
   unhostedLaunchingInstallationIds?: string[]
   selectedInstallationId?: string | null
   pickerSelectionEpoch?: number
@@ -282,6 +291,7 @@ export function buildInstancePickerSnapshot(
     runningInstallationIds: args.runningInstallationIds,
     runningSessionStartedAt: args.runningSessionStartedAt ?? {},
     launchingInstallationIds: args.launchingInstallationIds,
+    launchingSessionStartedAt: args.launchingSessionStartedAt ?? {},
     unhostedLaunchingInstallationIds: args.unhostedLaunchingInstallationIds ?? [],
     selectedInstallationId: args.selectedInstallationId ?? null,
     pickerSelectionEpoch: args.pickerSelectionEpoch ?? 0,
@@ -320,6 +330,7 @@ type TitlePopupConfig =
   | { kind: typeof POPUP_KIND.downloadsFull; theme: PopupTheme }
   | { kind: typeof POPUP_KIND.instancePicker; snapshot: InstancePickerSnapshot; theme: PopupTheme }
   | { kind: typeof POPUP_KIND.globalSettings; snapshot: GlobalSettingsSnapshot; theme: PopupTheme }
+  | { kind: typeof POPUP_KIND.runs; overview: TitleBarRunOverview; theme: PopupTheme }
 
 export interface TitlePopupEntry {
   view: EmbeddedPopupView
@@ -483,7 +494,6 @@ function hidePopupBackdrop(parent: BrowserWindow): void {
 
 const POPUP_WIDTH = 220
 const APPS_POPUP_WIDTH = 260
-const RUNNING_APP_ITEM = 'running-app:'
 const POPUP_ITEM_HEIGHT = 28
 const POPUP_SEPARATOR_HEIGHT = 9
 const POPUP_VPADDING = 8
@@ -593,6 +603,7 @@ async function broadcastInstancePickerSnapshotToTitlePopups(
   const runningInstallationIds = bindings.getRunningInstallationIds()
   const runningSessionStartedAt = bindings.getRunningSessionStartedAt?.() ?? {}
   const launchingInstallationIds = bindings.getLaunchingInstallationIds()
+  const launchingSessionStartedAt = bindings.getLaunchingSessionStartedAt?.() ?? {}
   for (const entry of titlePopupsByParent.values()) {
     if (entry.kind !== 'instance-picker') continue
     if (!entry.view.isOpen && entry.view.pendingShowTimer === null) continue
@@ -626,6 +637,7 @@ async function broadcastInstancePickerSnapshotToTitlePopups(
       runningInstallationIds,
       runningSessionStartedAt,
       launchingInstallationIds,
+      launchingSessionStartedAt,
       unhostedLaunchingInstallationIds: unhostedLaunches(launchingInstallationIds),
       selectedInstallationId: selectedId,
       pickerSelectionEpoch: entry.pickerSelectionEpoch,
@@ -685,6 +697,9 @@ function ensureTitlePopup(parent: BrowserWindow): TitlePopupEntry {
       titlePopupsByWebContents.delete(view.popupWebContentsId)
     },
     onHide: () => {
+      if (!view.popup.webContents.isDestroyed()) {
+        view.popup.webContents.send('comfy-titlepopup:did-hide')
+      }
       if (!entry.titleBarSender.isDestroyed()) {
         entry.titleBarSender.send('comfy-titlebar:menu-closed', { menu: entry.kind })
       }
@@ -746,6 +761,51 @@ export function openRunningAppsMenu(
   })
 }
 
+export function openRunsPopup(
+  windowKey: number,
+  overview: TitleBarRunOverview,
+  anchor: { x: number; y: number }
+): void {
+  const entry = comfyWindows.get(windowKey)
+  if (!entry || entry.window.isDestroyed()) return
+  openTitlePopup({
+    parent: entry.window,
+    parentEntryId: windowKey,
+    kind: POPUP_KIND.runs,
+    overview,
+    anchor,
+    theme: entry.lastTheme,
+    titleBarSender: entry.titleBarView.webContents
+  })
+}
+
+function openRunsPopupEntry(windowKey: number): TitlePopupEntry | null {
+  const parent = comfyWindows.get(windowKey)?.window
+  const entry = parent ? titlePopupsByParent.get(parent.id) : undefined
+  return entry?.kind === POPUP_KIND.runs && entry.view.isOpen ? entry : null
+}
+
+export function runsPopupWindowKey(sender: Electron.WebContents): number | null {
+  const entry = titlePopupsByWebContents.get(sender.id)
+  return entry?.kind === POPUP_KIND.runs && entry.view.isOpen ? entry.parentEntryId : null
+}
+
+export function isRunsPopupOpen(windowKey: number): boolean {
+  return openRunsPopupEntry(windowKey) !== null
+}
+
+export function refreshRunsPopup(windowKey: number, overview: TitleBarRunOverview): void {
+  const entry = openRunsPopupEntry(windowKey)
+  const theme = comfyWindows.get(windowKey)?.lastTheme
+  if (!entry || !theme) return
+  syncTitlePopupConfig(entry, { kind: POPUP_KIND.runs, overview, theme }, false)
+}
+
+export function closeRunsPopup(windowKey: number): void {
+  const entry = openRunsPopupEntry(windowKey)
+  if (entry) hideTitlePopup(entry, { releaseFocusToParent: true })
+}
+
 function hideTitlePopup(
   entry: TitlePopupEntry,
   opts: { releaseFocusToParent?: boolean } = {}
@@ -785,6 +845,26 @@ function showTitlePopupNow(entry: TitlePopupEntry): void {
 const DOWNLOADS_POPUP_WIDTH = 405
 const DOWNLOADS_POPUP_MAX_HEIGHT_PX = 396
 const DOWNLOADS_POPUP_MAX_HEIGHT_RATIO = 0.6
+const RUNS_POPUP_WIDTH = 405
+const RUNS_POPUP_MAX_HEIGHT_PX = 560
+const RUNS_POPUP_MAX_HEIGHT_RATIO = 0.7
+
+function fitsContentHeightCeiling(kind: TitlePopupKind, parent: BrowserWindow): number | null {
+  const contentHeight = parent.getContentBounds().height
+  if (kind === POPUP_KIND.downloads) {
+    return Math.min(
+      DOWNLOADS_POPUP_MAX_HEIGHT_PX,
+      Math.round(contentHeight * DOWNLOADS_POPUP_MAX_HEIGHT_RATIO)
+    )
+  }
+  if (kind === POPUP_KIND.runs) {
+    return Math.min(
+      RUNS_POPUP_MAX_HEIGHT_PX,
+      Math.round(contentHeight * RUNS_POPUP_MAX_HEIGHT_RATIO)
+    )
+  }
+  return null
+}
 
 const PICKER_SIDE_GUTTER = 24
 const PICKER_BOTTOM_GUTTER = 24
@@ -929,13 +1009,8 @@ function refitPopupForParent(entry: TitlePopupEntry): void {
   }
 
   let height = cur.height
-  if (entry.kind === 'downloads') {
-    const ceiling = Math.min(
-      DOWNLOADS_POPUP_MAX_HEIGHT_PX,
-      Math.round(parent.getContentBounds().height * DOWNLOADS_POPUP_MAX_HEIGHT_RATIO)
-    )
-    height = Math.max(1, Math.min(cur.height, ceiling))
-  }
+  const ceiling = fitsContentHeightCeiling(entry.kind, parent)
+  if (ceiling !== null) height = Math.max(1, Math.min(cur.height, ceiling))
   const x = clampPopupX(cur.x, cur.width, parent)
   if (x === cur.x && height === cur.height) return
   entry.view.popup.setBounds({ x, y: cur.y, width: cur.width, height })
@@ -953,6 +1028,7 @@ type OpenTitlePopupOpts = {
   | { kind: typeof POPUP_KIND.downloadsFull }
   | { kind: typeof POPUP_KIND.instancePicker; snapshot: InstancePickerSnapshot }
   | { kind: typeof POPUP_KIND.globalSettings; snapshot: GlobalSettingsSnapshot }
+  | { kind: typeof POPUP_KIND.runs; overview: TitleBarRunOverview }
 )
 
 export function requiresPerOpenConfigSync(
@@ -960,6 +1036,7 @@ export function requiresPerOpenConfigSync(
     snapshot?: { initialTab?: unknown; highlightFieldId?: unknown }
   }
 ): boolean {
+  if (opts.kind === POPUP_KIND.runs) return true
   if (opts.kind !== POPUP_KIND.globalSettings) return false
   return opts.snapshot?.initialTab != null || opts.snapshot?.highlightFieldId != null
 }
@@ -984,7 +1061,14 @@ export function syncTitlePopupConfig(
   }
 }
 
+const titlePopupOpensByWindow = new Map<number, number>()
+
+export function titlePopupOpens(windowKey: number): number {
+  return titlePopupOpensByWindow.get(windowKey) ?? 0
+}
+
 function openTitlePopup(opts: OpenTitlePopupOpts): void {
+  titlePopupOpensByWindow.set(opts.parentEntryId, titlePopupOpens(opts.parentEntryId) + 1)
   hideTitleTooltipPopup(getTitleTooltipForParent(opts.parent.id))
   const entry = ensureTitlePopup(opts.parent)
   if (entry.view.popup.webContents.isDestroyed()) return
@@ -1012,12 +1096,9 @@ function openTitlePopup(opts: OpenTitlePopupOpts): void {
     width = opts.items.some((item) => item.app) ? APPS_POPUP_WIDTH : POPUP_WIDTH
     height = computePopupHeight(opts.items)
     x = clampPopupX(rawX, width, opts.parent)
-  } else if (opts.kind === 'downloads') {
-    width = DOWNLOADS_POPUP_WIDTH
-    height = Math.min(
-      DOWNLOADS_POPUP_MAX_HEIGHT_PX,
-      Math.round(opts.parent.getContentBounds().height * DOWNLOADS_POPUP_MAX_HEIGHT_RATIO)
-    )
+  } else if (opts.kind === 'downloads' || opts.kind === 'runs') {
+    width = opts.kind === 'downloads' ? DOWNLOADS_POPUP_WIDTH : RUNS_POPUP_WIDTH
+    height = fitsContentHeightCeiling(opts.kind, opts.parent) ?? 1
     x = clampPopupX(rawX, width, opts.parent)
   } else {
     ;({ x, y, width, height } = modalBounds(opts.kind, opts.parent))
@@ -1040,6 +1121,8 @@ function openTitlePopup(opts: OpenTitlePopupOpts): void {
     config = { kind: POPUP_KIND.downloads, theme: opts.theme }
   } else if (opts.kind === POPUP_KIND.downloadsFull) {
     config = { kind: POPUP_KIND.downloadsFull, theme: opts.theme }
+  } else if (opts.kind === POPUP_KIND.runs) {
+    config = { kind: POPUP_KIND.runs, overview: opts.overview, theme: opts.theme }
   } else if (opts.kind === POPUP_KIND.instancePicker) {
     config = { kind: POPUP_KIND.instancePicker, snapshot: opts.snapshot, theme: opts.theme }
     entry.lastPickerBroadcastJson = JSON.stringify(opts.snapshot)
@@ -1069,6 +1152,7 @@ export interface TitlePopupHostBindings {
   getRunningInstallationIds: () => string[]
   getRunningSessionStartedAt?: () => Record<string, number>
   getLaunchingInstallationIds: () => string[]
+  getLaunchingSessionStartedAt?: () => Record<string, number>
   pickInstallFromPicker: (
     installationId: string,
     parentEntryId: number,
@@ -1167,52 +1251,26 @@ function openDownloadsFullForHost(
   })
 }
 
-function openInstancePickerForHost(
+export async function openInstancePickerForHost(
   parentEntry: ComfyWindowEntry,
-  parentEntryId: number,
-  bindings: TitlePopupHostBindings,
-  titleBarSender: Electron.WebContents,
-  anchor: { x: number; y: number },
-  selectedInstallationId?: string | null,
-  initialTab?: string | null,
-  autoAction?: string | null
-): void {
-  const show = (): void =>
-    showInstancePickerForHost(
-      parentEntry,
-      parentEntryId,
-      bindings,
-      titleBarSender,
-      anchor,
-      selectedInstallationId,
-      initialTab,
-      autoAction
-    )
+  selectedInstallationId: string | null,
+  initialTab: string | null,
+  options: { autoAction?: string | null; canShow?: (selectedId: string | null) => boolean } = {}
+): Promise<void> {
+  const bindings = activeBindings
+  if (!bindings) return
   if (
     selectedInstallationId &&
     !cachedInstallsForPicker.some((install) => install.id === selectedInstallationId)
   ) {
-    void refreshCachedInstallsForPicker().then(show)
-    return
+    await refreshCachedInstallsForPicker()
   }
-  show()
-}
-
-function showInstancePickerForHost(
-  parentEntry: ComfyWindowEntry,
-  parentEntryId: number,
-  bindings: TitlePopupHostBindings,
-  titleBarSender: Electron.WebContents,
-  anchor: { x: number; y: number },
-  selectedInstallationId?: string | null,
-  initialTab?: string | null,
-  autoAction?: string | null
-): void {
   if (parentEntry.window.isDestroyed()) return
   const allInstalls = cachedInstallsForPicker.slice()
   const runningInstallationIds = bindings.getRunningInstallationIds()
   const runningSessionStartedAt = bindings.getRunningSessionStartedAt?.() ?? {}
   const launchingInstallationIds = bindings.getLaunchingInstallationIds()
+  const launchingSessionStartedAt = bindings.getLaunchingSessionStartedAt?.() ?? {}
   const effectiveHostInstallationId =
     parentEntry.installationId ?? parentEntry.previewInstallationId ?? null
   const {
@@ -1225,7 +1283,11 @@ function showInstancePickerForHost(
     selectedInstallationId ?? null,
     selectedInstallationId ?? null
   )
-  if (selectedInstallationId && selectedInstallationId !== initialSelectedId) autoAction = null
+  if (options.canShow && !options.canShow(initialSelectedId)) return
+  const autoAction =
+    selectedInstallationId && selectedInstallationId !== initialSelectedId
+      ? null
+      : options.autoAction
   const autoActionNonce = autoAction ? (_pickerAutoActionNonce += 1) : _pickerAutoActionNonce
   const popupEntry = ensureTitlePopup(parentEntry.window)
   const pickerSelectionEpoch = popupEntry.pickerSelectionEpoch + 1
@@ -1248,6 +1310,7 @@ function showInstancePickerForHost(
     runningInstallationIds,
     runningSessionStartedAt,
     launchingInstallationIds,
+    launchingSessionStartedAt,
     unhostedLaunchingInstallationIds: unhostedLaunches(launchingInstallationIds),
     selectedInstallationId: initialSelectedId,
     pickerSelectionEpoch,
@@ -1262,12 +1325,12 @@ function showInstancePickerForHost(
   })
   openTitlePopup({
     parent: parentEntry.window,
-    parentEntryId,
+    parentEntryId: parentEntry.windowKey,
     kind: 'instance-picker',
     snapshot,
-    anchor,
+    anchor: { x: 0, y: TITLEBAR_HEIGHT },
     theme: parentEntry.lastTheme,
-    titleBarSender
+    titleBarSender: parentEntry.titleBarView.webContents
   })
 
   const ensuredEntry = titlePopupsByParent.get(parentEntry.window.id)
@@ -1404,9 +1467,9 @@ function buildGlobalSettingsSnapshot(
   const modelsPayload = buildModelsPayload()
   const generalRaw = findSettingsFields(settingsSections, 'settings.general', 0)
   const desktopUpdateFields = generalRaw.filter((f) => f.id === 'autoInstallUpdates')
-  const languageFields = generalRaw.filter((f) => f.id === 'language' || f.id === 'startPage')
+  const languageFields = generalRaw.filter((f) => f.id === 'language')
   const generalFields = generalRaw.filter(
-    (f) => f.id !== 'autoInstallUpdates' && f.id !== 'language' && f.id !== 'startPage'
+    (f) => f.id !== 'autoInstallUpdates' && f.id !== 'language'
   )
   const telemetryFields = findSettingsFields(settingsSections, 'settings.telemetry', 1)
   const cache = findSettingsFields(settingsSections, 'settings.cache', 2)
@@ -1493,15 +1556,7 @@ export function registerTitlePopupIpc(bindings: TitlePopupHostBindings): void {
   ipcMain.handle('desktop2-open-terminal', (event): boolean => {
     const parentEntry = findEntryByComfySender(event.sender)
     if (!isLocalInstall(parentEntry)) return false
-    openInstancePickerForHost(
-      parentEntry,
-      parentEntry.windowKey,
-      bindings,
-      parentEntry.titleBarView.webContents,
-      { x: 0, y: TITLEBAR_HEIGHT },
-      parentEntry.installationId,
-      'console'
-    )
+    void openInstancePickerForHost(parentEntry, parentEntry.installationId, 'console')
     return true
   })
 
@@ -1586,17 +1641,13 @@ export function registerTitlePopupIpc(bindings: TitlePopupHostBindings): void {
   ipcMain.on('comfy-titlepopup:request-size', (event, payload: { height?: unknown }) => {
     const entry = titlePopupsByWebContents.get(event.sender.id)
     if (!entry) return
-    if (entry.kind !== 'downloads') return
     const requested = payload?.height
     if (typeof requested !== 'number' || !Number.isFinite(requested)) return
     const parent = comfyWindows.get(entry.parentEntryId)?.window
     if (!parent || parent.isDestroyed()) return
 
-    const contentHeight = parent.getContentBounds().height
-    const ceiling = Math.min(
-      DOWNLOADS_POPUP_MAX_HEIGHT_PX,
-      Math.round(contentHeight * DOWNLOADS_POPUP_MAX_HEIGHT_RATIO)
-    )
+    const ceiling = fitsContentHeightCeiling(entry.kind, parent)
+    if (ceiling === null) return
     const next = Math.max(1, Math.min(ceiling, Math.ceil(requested)))
     const cur = entry.view.popup.getBounds()
     if (cur.height === next) return
@@ -1768,31 +1819,16 @@ export function registerTitlePopupIpc(bindings: TitlePopupHostBindings): void {
       recordIpcInvocation('comfy-window:open-instance-picker-for-install', payload)
       const win = BrowserWindow.fromWebContents(event.sender)
       if (!win || win.isDestroyed()) return
-      let parentEntryId: number | undefined
-      let parentEntry: ComfyWindowEntry | undefined
-      for (const [id, e] of comfyWindows) {
-        if (e.window === win) {
-          parentEntryId = id
-          parentEntry = e
-          break
-        }
-      }
-      if (parentEntryId === undefined || !parentEntry) return
+      const parentEntry = findEntryByHostWindow(win)
+      if (!parentEntry) return
       const requestedId = payload?.installationId
       const selectedInstallationId =
         typeof requestedId === 'string' && requestedId.length > 0 ? requestedId : null
       const initialTab = typeof payload?.initialTab === 'string' ? payload.initialTab : null
       const autoAction = typeof payload?.autoAction === 'string' ? payload.autoAction : null
-      openInstancePickerForHost(
-        parentEntry,
-        parentEntryId,
-        bindings,
-        parentEntry.titleBarView.webContents,
-        { x: 0, y: TITLEBAR_HEIGHT },
-        selectedInstallationId,
-        initialTab,
+      void openInstancePickerForHost(parentEntry, selectedInstallationId, initialTab, {
         autoAction
-      )
+      })
     }
   )
 

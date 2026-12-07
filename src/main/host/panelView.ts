@@ -23,7 +23,7 @@ import {
   VALID_PANELS
 } from './registry'
 import type { BodyMode, ComfyPanelKey, ComfyWindowEntry } from './registry'
-import type { NewWindowDashboardPage } from '../../shared/dashboardPages'
+import type { NewWindowDashboardPage } from '@comfyorg/desktop-host-contract/src/shared/dashboardPages'
 import { getArtifyPanelUrl } from '../artifylab/panelMode'
 import { showArtifyLab } from '../artifylab'
 import { getComfyInjectScriptSource } from './comfyInject'

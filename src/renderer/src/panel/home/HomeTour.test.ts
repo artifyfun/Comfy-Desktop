@@ -48,7 +48,7 @@ const ALL_ANCHORS: HomeTourAnchor[] = [
   'local-build',
   'all-builds',
   'new-build',
-  'apps-carousel',
+  'apps-row',
   'apps',
   'assets'
 ]
@@ -210,6 +210,20 @@ describe('HomeTour', () => {
     expect(card.textContent).toContain('1 of 8')
     expect(button('back')).toBeNull()
     expect(document.activeElement).toBe(button('next'))
+  })
+
+  it('scrolls the highlighted area back into view when the page moves it off screen', async () => {
+    placeAnchors()
+    const builds = anchors[0]!
+    const scrolled = vi.spyOn(builds, 'scrollIntoView')
+    mountTour()
+    await waitForCard()
+    scrolled.mockClear()
+
+    builds.style.top = `${window.innerHeight + 200}px`
+
+    await expect.poll(() => scrolled.mock.calls.length).toBeGreaterThan(0)
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' })
   })
 
   it('starts an updated user on the renamed builds', async () => {
@@ -842,15 +856,15 @@ describe('HomeTour', () => {
     expect(setSetting).not.toHaveBeenCalled()
   })
 
-  it('does not finish the tour when the feedback events follow a click on a carousel side card', async () => {
+  it('does not finish the tour when the feedback events follow a click in the Apps row that opens nothing', async () => {
     placeAnchors()
-    const carousel = anchors.find((el) => el.dataset['homeTour'] === 'apps-carousel')!
+    const appsRow = anchors.find((el) => el.dataset['homeTour'] === 'apps-row')!
     const sideCard = document.createElement('button')
     sideCard.setAttribute('aria-current', 'false')
     sideCard.style.cssText = 'position: absolute; left: 120px; top: 0; width: 80px; height: 40px'
     const turned = vi.fn()
     sideCard.addEventListener('click', turned)
-    carousel.append(sideCard)
+    appsRow.append(sideCard)
     const wrapper = mountTour()
     await waitForCard()
     for (let step = 0; step < 5; step++) {
@@ -944,14 +958,14 @@ describe('HomeTour', () => {
   })
 
   it('keeps the same steps after a pause, even when another part appears meanwhile', async () => {
-    placeAnchors(ALL_ANCHORS.filter((anchor) => anchor !== 'apps-carousel'))
+    placeAnchors(ALL_ANCHORS.filter((anchor) => anchor !== 'apps-row'))
     const wrapper = mountTour()
     await waitForCard()
     expect(tourCard()?.textContent).toContain('1 of 7')
 
     await wrapper.setProps({ active: false })
     await expect.poll(() => tourCard()).toBeNull()
-    placeAnchors(['apps-carousel'])
+    placeAnchors(['apps-row'])
     await wrapper.setProps({ active: true })
 
     await expect.poll(() => tourCard()?.textContent).toContain('1 of 7')

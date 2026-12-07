@@ -22,7 +22,7 @@
     "vitest.config.ts",
     "src/main/**/*",
     "src/preload/**/*",
-    "src/types/**/*",
-    "src/shared/**/*"
+    "packages/host-contract/src/types/**/*",
+    "packages/host-contract/src/shared/**/*"
   ]
 }

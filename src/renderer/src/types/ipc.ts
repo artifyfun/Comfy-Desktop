@@ -7,6 +7,7 @@ export type {
   HiddenAppOpening,
   HiddenAppPage,
   HiddenAppReason,
+  HiddenAppStage,
   HiddenAppsList,
   DraftAppRequest,
   DraftAppPasteAnswer,
@@ -20,6 +21,9 @@ export type {
   DraftClosingStop,
   RunningApp,
   TitleBarApps,
+  TitleBarOpenApp,
+  TitleBarRun,
+  TitleBarRunOverview,
   AssetKind,
   AssetSummary,
   CloudAssetPage,
@@ -27,11 +31,14 @@ export type {
   LocalAssetPageRequest,
   OutputFolderPaths,
   CatalogWorkflow,
-  CatalogWorkflowDownload,
+  CatalogWorkflowCollection,
+  CatalogWorkflowInput,
   CatalogWorkflowLicense,
+  CatalogWorkflowMakes,
   CatalogWorkflowMedia,
   CatalogWorkflowModel,
   CatalogWorkflowNeeds,
+  CatalogWorkflowFile,
   CatalogWorkflowTarget,
   CloudAssetLookup,
   Unsubscribe,
@@ -39,6 +46,9 @@ export type {
   BetaArgView,
   CoreBetaArgs,
   HomeTourReplayState,
+  AgentApp,
+  DeployHandoff,
+  DeployHandoffResult,
   Installation,
   RunningInstance,
   PerformanceTestBenchmark,
@@ -84,6 +94,7 @@ export type {
   ProbeResult,
   ProgressData,
   ProgressStep,
+  InstallFailure,
   AdoptPromptRequest,
   AdoptPromptAck,
   AdoptPromptResponse,
@@ -116,5 +127,9 @@ export type {
   McpConfigInfo,
   InstallBuildResult,
   ElectronApi
-} from '../../../types/ipc'
-export { LOCAL_ASSETS_SOURCE, REQUIRES_STOPPED } from '../../../types/ipc'
+} from '@comfyorg/desktop-host-contract/src/types/ipc'
+export {
+  LOCAL_ASSETS_SOURCE,
+  REQUIRES_STOPPED,
+  RUNNING_APP_ITEM
+} from '@comfyorg/desktop-host-contract/src/types/ipc'

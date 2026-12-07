@@ -1,6 +1,6 @@
 import path from 'path'
 import fs from 'fs'
-import { brandMessages } from '../../shared/brandMessages'
+import { brandMessages } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 
 interface Messages {
   [key: string]: string | Messages

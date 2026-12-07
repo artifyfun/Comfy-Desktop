@@ -3,7 +3,6 @@ import {
   ArrowRightLeft,
   ArrowUpCircle,
   CircleStop,
-  CloudUpload,
   Copy,
   Download,
   EyeOff,
@@ -12,6 +11,7 @@ import {
   Pencil,
   Power,
   PowerOff,
+  Rocket,
   Settings2,
   Trash2
 } from '@lucide/vue'
@@ -21,12 +21,18 @@ import { useProgressStore } from '../stores/progressStore'
 import { useModal } from './useModal'
 import { useDialogs } from './useDialogs'
 import { useStopAction } from './useStopAction'
+import {
+  isPromotingToWorkspace,
+  openDeployToCloud,
+  type DeployToCloudEntry
+} from './useDeployToCloud'
 import type { AutoStartBuild } from './useAutoStartBuild'
 import { revealInFolderKey } from './usePlatform'
 import { progressOpKindForActionId, destroysInstanceForActionId } from '../lib/progressOpKind'
 import { shareLatestSnapshot } from '../lib/snapshots'
 import { isBuildInstall } from '../devplatform/buildState'
 import type { ContextMenuItem } from '../types/context-menu'
+import { productLink } from '@comfyorg/desktop-host-contract/src/shared/productLink'
 import type { Installation, ShowProgressOpts } from '../types/ipc'
 import { progressTitle } from '../lib/progressTitle'
 
@@ -50,10 +56,11 @@ export interface ManageOpenOptions {
   autoAction?: string | null
 }
 
-const promotingInstallationIds = ref<ReadonlySet<string>>(new Set())
+export { isPromotingToWorkspace }
 
-export function isPromotingToWorkspace(inst: Installation): boolean {
-  return promotingInstallationIds.value.has(inst.id)
+export interface InstallActionOptions {
+  confirmed?: boolean
+  deployEntry?: DeployToCloudEntry
 }
 
 export function useInstallContextMenu(
@@ -82,13 +89,6 @@ export function useInstallContextMenu(
     y: 0,
     inst: null as Installation | null
   })
-  function setPromotingToWorkspace(installationId: string, promoting: boolean): void {
-    const next = new Set(promotingInstallationIds.value)
-    if (promoting) next.add(installationId)
-    else next.delete(installationId)
-    promotingInstallationIds.value = next
-  }
-
   function isLocalLikeInstall(inst: Installation): boolean {
     return inst.sourceCategory !== 'cloud'
   }
@@ -125,9 +125,26 @@ export function useInstallContextMenu(
     )
   }
 
+  function hasPageUninstall(inst: Installation): boolean {
+    return inst.sourceId === 'standalone' || inst.sourceId === 'portable' || isBuildInstall(inst)
+  }
+
+  function isForgetGated(inst: Installation): boolean {
+    return hasTaskRunning(inst) || sessionStore.isOccupiedByOperation(inst.id)
+  }
+
+  function isBusyActionGated(inst: Installation): boolean {
+    return sessionStore.isStopping(inst.id) || progressStore.getProgressInfo(inst.id) !== null
+  }
+
   function stoppedActionGatedReason(inst: Installation): string | undefined {
+    if (sessionStore.isRunning(inst.id) && !sessionStore.isStopping(inst.id))
+      return t('chooser.stoppedActionGatedReason')
+    return busyActionGatedReason(inst)
+  }
+
+  function busyActionGatedReason(inst: Installation): string | undefined {
     if (sessionStore.isStopping(inst.id)) return t('chooser.gatedReasonStopping')
-    if (sessionStore.isRunning(inst.id)) return t('chooser.stoppedActionGatedReason')
     const op = progressStore.operations.get(inst.id)
     if (!op || op.finished) return undefined
     if (op.opKind === 'install' || op.chainSpan === 'install')
@@ -143,6 +160,8 @@ export function useInstallContextMenu(
     const supportsSnapshotActions =
       isInstalled(inst) && hasInstallPath(inst) && isLocalLikeInstall(inst) && !isBuildInstall(inst)
     const gatedTitle = stoppedActionGated ? stoppedActionGatedReason(inst) : undefined
+    const busyActionGated = isBusyActionGated(inst)
+    const busyTitle = busyActionGated ? busyActionGatedReason(inst) : undefined
 
     if (opts.onManage) {
       items.push({
@@ -180,8 +199,8 @@ export function useInstallContextMenu(
         id: 'copy-install',
         label: t('actions.copyInstallation'),
         icon: Copy,
-        disabled: stoppedActionGated,
-        title: gatedTitle
+        disabled: busyActionGated,
+        title: busyTitle
       })
     }
 
@@ -208,8 +227,8 @@ export function useInstallContextMenu(
         id: 'restore-snapshot',
         label: t('chooser.menuRestoreSnapshot'),
         icon: History,
-        disabled: stoppedActionGated,
-        title: gatedTitle
+        disabled: busyActionGated,
+        title: busyTitle
       })
     }
 
@@ -218,12 +237,15 @@ export function useInstallContextMenu(
       const taskRunning = !promoting && progressStore.getProgressInfo(inst.id) !== null
       snapshotCluster.push({
         id: 'promote-to-workspace',
-        icon: CloudUpload,
+        icon: Rocket,
         label: promoting
           ? t('devPlatform.workspace.promoting')
           : t('devPlatform.workspace.promoteToWorkspace'),
         hint: t('devPlatform.workspace.promoteToWorkspaceHint'),
-        hintUrl: 'https://platform.comfy.org/profile/deploy',
+        hintUrl: productLink(
+          'https://platform.comfy.org/profile/deploy',
+          'promote_to_workspace_hint'
+        ),
         hintLinkLabel: t('devPlatform.workspace.readMore'),
         disabled: promoting || taskRunning,
         title: taskRunning ? t('chooser.busyActionGatedReason') : undefined
@@ -241,13 +263,13 @@ export function useInstallContextMenu(
       cluster.push({ id: 'stop', label: t('actions.stop'), icon: CircleStop })
     }
     if (opts.onManage && isLocalLikeInstall(inst) && !isAdopted(inst)) {
-      const taskRunning = hasTaskRunning(inst)
+      const forgetGated = isForgetGated(inst)
       cluster.push({
         id: 'untrack',
         label: t('actions.untrack'),
         icon: EyeOff,
-        disabled: taskRunning,
-        title: taskRunning ? t('chooser.busyActionGatedReason') : undefined
+        disabled: forgetGated,
+        title: forgetGated ? t('chooser.busyActionGatedReason') : undefined
       })
     }
     if (isLocalLikeInstall(inst) && (isInstalled(inst) || isBuildInstall(inst))) {
@@ -255,8 +277,8 @@ export function useInstallContextMenu(
         id: 'delete',
         label: t('chooser.menuDelete'),
         icon: Trash2,
-        disabled: stoppedActionGated,
-        title: gatedTitle,
+        disabled: hasPageUninstall(inst) ? busyActionGated : stoppedActionGated,
+        title: hasPageUninstall(inst) ? busyTitle : gatedTitle,
         style: 'danger'
       })
     }
@@ -323,7 +345,7 @@ export function useInstallContextMenu(
   async function triggerAction(
     id: string,
     inst: Installation,
-    actionOpts: { confirmed?: boolean } = {}
+    actionOpts: InstallActionOptions = {}
   ): Promise<void> {
     if (id === 'manage') {
       opts.onManage?.(inst)
@@ -360,20 +382,7 @@ export function useInstallContextMenu(
       }
     } else if (id === 'promote-to-workspace') {
       if (isPromotingToWorkspace(inst)) return
-      const title = t('devPlatform.workspace.promoteFailedTitle')
-      let failureMessage: string | null = null
-      setPromotingToWorkspace(inst.id, true)
-      try {
-        const result = await window.api.comfybuilder.promoteLocalInstance(inst.id)
-        if (!result.ok) {
-          failureMessage = result.message || t('devPlatform.workspace.promoteFailedMessage')
-        }
-      } catch (err) {
-        failureMessage = (err as Error)?.message || String(err)
-      } finally {
-        setPromotingToWorkspace(inst.id, false)
-      }
-      if (failureMessage) await modal.alert({ title, message: failureMessage })
+      openDeployToCloud(inst, actionOpts.deployEntry)
     } else if (id === 'auto-start') {
       await opts.autoStart?.setStartsOnOpen(inst.id, !opts.autoStart.startsOnOpen(inst.id))
     } else if (id === 'copy-install') {
@@ -381,9 +390,13 @@ export function useInstallContextMenu(
     } else if (id === 'rename') {
       opts.onManage?.(inst, { autoAction: 'rename' })
     } else if (id === 'untrack') {
-      if (hasTaskRunning(inst)) return
+      if (isForgetGated(inst)) return
       opts.onManage?.(inst, { autoAction: 'remove' })
     } else if (id === 'delete') {
+      if (sessionStore.isRunning(inst.id)) {
+        if (opts.onManage && hasPageUninstall(inst)) opts.onManage(inst, { autoAction: 'delete' })
+        return
+      }
       if (opts.onShowProgress) {
         const deleteLabel = t('actions.delete')
         const confirmed =

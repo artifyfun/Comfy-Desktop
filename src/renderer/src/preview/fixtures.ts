@@ -1,6 +1,7 @@
 import { i18n } from '../i18n'
 import type {
   ActionDef,
+  AppBadge,
   AppCard,
   HiddenAppCard,
   AssetSummary,
@@ -16,7 +17,20 @@ import type {
   ProgressStep,
   Source,
   SystemInfo
-} from '../../../types/ipc'
+} from '@comfyorg/desktop-host-contract/src/types/ipc'
+
+const SAMPLE_MEDIA = import.meta.glob<string>('./sample-media/*', {
+  eager: true,
+  query: '?url',
+  import: 'default'
+})
+
+function sampleMedia(name: string): string {
+  const url = SAMPLE_MEDIA[`./sample-media/${name}`]
+  if (!url)
+    throw new Error(`No sample media named ${name} in src/renderer/src/preview/sample-media`)
+  return url
+}
 
 export const GB = 1024 ** 3
 
@@ -180,6 +194,7 @@ export function isPreviewPlatform(value: string | null): value is PreviewPlatfor
 }
 
 export const LATEST_STABLE_TAG = 'v0.42.4'
+export const BUNDLED_COMFY_TAG = 'v0.42.1'
 
 export const RELEASE_OPTIONS: FieldOption[] = [
   {
@@ -395,7 +410,15 @@ export const APP_CARDS: AppCard[] = [
 function catalogWorkflow(
   workflow: Pick<
     CatalogWorkflow,
-    'id' | 'title' | 'description' | 'canOpenLocal' | 'canOpenCloud' | 'useCases' | 'models'
+    | 'id'
+    | 'title'
+    | 'description'
+    | 'canOpenLocal'
+    | 'canOpenCloud'
+    | 'useCases'
+    | 'models'
+    | 'badges'
+    | 'downloadBytes'
   >
 ): CatalogWorkflow {
   return {
@@ -414,6 +437,8 @@ function catalogWorkflow(
   }
 }
 
+const NO_TAGS = { makes: [], industries: [], runsOn: [], paid: false }
+
 export const HIDDEN_APP_CARDS: HiddenAppCard[] = [
   {
     id: 'sample-app-alpha',
@@ -421,7 +446,9 @@ export const HIDDEN_APP_CARDS: HiddenAppCard[] = [
     description: 'A made-up app for the preview, with a page to open.',
     covers: [],
     reasons: ['hub_only'],
-    page: 'live'
+    page: 'live',
+    stage: 'staging',
+    tags: { makes: ['picture'], industries: ['marketing'], runsOn: ['cloud'], paid: true }
   },
   {
     id: 'sample-app-beta',
@@ -429,15 +456,19 @@ export const HIDDEN_APP_CARDS: HiddenAppCard[] = [
     description: 'A made-up app for the preview that is off and still a draft.',
     covers: [],
     reasons: ['off', 'draft'],
-    page: 'missing'
+    page: 'missing',
+    stage: 'off',
+    tags: NO_TAGS
   },
   {
     id: 'sample-app-gamma',
     title: 'Sample app gamma',
-    description: 'A made-up app for the preview that is not published.',
+    description: 'A made-up app for the preview that is on the Apps tab.',
     covers: [],
-    reasons: ['unpublished'],
-    page: 'missing'
+    reasons: [],
+    page: 'live',
+    stage: 'production',
+    tags: { makes: ['video'], industries: ['vfx'], runsOn: ['cloud', 'local'], paid: false }
   },
   {
     id: 'sample-app-delta',
@@ -446,6 +477,8 @@ export const HIDDEN_APP_CARDS: HiddenAppCard[] = [
     covers: [],
     reasons: ['off'],
     page: 'missing',
+    stage: 'test',
+    tags: { makes: ['picture', 'video'], industries: [], runsOn: ['cloud'], paid: false },
     opens: 'draft'
   },
   {
@@ -455,6 +488,8 @@ export const HIDDEN_APP_CARDS: HiddenAppCard[] = [
     covers: [],
     reasons: ['hub_only'],
     page: 'missing',
+    stage: 'off',
+    tags: NO_TAGS,
     opens: 'hub'
   }
 ]
@@ -467,6 +502,17 @@ export const SAMPLE_DRAFT_QUESTION: DraftAppRequest = {
   message: '"Sample app delta". It is not published, and it runs with your Comfy Cloud account.'
 }
 
+const USES_CREDITS_BADGE: AppBadge = {
+  id: 'uses-credits',
+  style: 'chip',
+  text: { en: 'Uses credits' },
+  description: { en: "Runs on a partner's servers and costs Comfy credits" }
+}
+
+const PRO_BADGE: AppBadge = { id: 'pro', style: 'crown', text: { en: 'Pro' } }
+
+const NEW_BADGE: AppBadge = { id: 'new', style: 'label', text: { en: 'New' } }
+
 export const HOME_WORKFLOWS: CatalogWorkflow[] = [
   catalogWorkflow({
     id: 'text-to-image',
@@ -475,7 +521,9 @@ export const HOME_WORKFLOWS: CatalogWorkflow[] = [
     canOpenLocal: true,
     canOpenCloud: true,
     useCases: ['generate-images'],
-    models: ['Flux']
+    models: ['Flux'],
+    badges: [PRO_BADGE],
+    downloadBytes: 22_200_000_000
   }),
   catalogWorkflow({
     id: 'image-to-video',
@@ -484,7 +532,8 @@ export const HOME_WORKFLOWS: CatalogWorkflow[] = [
     canOpenLocal: false,
     canOpenCloud: true,
     useCases: ['generate-video'],
-    models: ['LTX-2.3']
+    models: ['LTX-2.3'],
+    badges: [USES_CREDITS_BADGE]
   })
 ]
 
@@ -583,8 +632,7 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     id: '0abf9ea8-7597-46f9-87e8-e38b0d94604a',
     title: 'Upscale and restore detail',
     description: 'Enlarge an image and restore fine detail with SeedVR2.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/201b2bb4-c0fb-4170-95ec-9571a6759d85/45897b59-1c17-4d16-a98c-514127f1e6d8',
+    thumbnailUrl: sampleMedia('upscale-and-restore.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.3.66',
@@ -594,31 +642,34 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'edit-images',
     useCases: ['edit-images', 'upscale-and-restore'],
     models: ['SeedVR2'],
-    uses: null,
-    license: null,
+    uses: 3100,
+    license: 'open-source',
     publishedAt: null,
+    makes: 'picture',
+    collection: { title: 'Image Tools', useCase: false },
+    downloadBytes: 8_200_000_000,
     media: [
       {
-        url: 'https://comfy.org/catalog-media/5ef747eb-0a72-4469-aea3-7692e266550f/8d77fc67-da00-43a2-b2c4-aeace5493d99',
+        url: sampleMedia('upscale-and-restore-result.webp'),
         kind: 'image',
-        width: 1920,
-        height: 1088
+        width: 1280,
+        height: 726
       },
       {
-        url: 'https://comfy.org/catalog-media/201b2bb4-c0fb-4170-95ec-9571a6759d85/45897b59-1c17-4d16-a98c-514127f1e6d8',
+        url: sampleMedia('upscale-and-restore.webp'),
         kind: 'image',
         width: 960,
         height: 544
       }
     ],
-    tutorialUrl: null
+    tutorialUrl: null,
+    badges: [PRO_BADGE]
   },
   {
     id: '7f3360b0-367b-436c-a496-e04d12f39ead',
     title: 'Change a material',
     description: 'Try a new fabric, texture, or finish on an object using a material reference.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/2e8592e7-65ec-41ef-91b3-1a1710b3838d/bbb77ea5-10ef-4f66-a961-d780e3c96cbc',
+    thumbnailUrl: sampleMedia('change-material.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.16.4',
@@ -628,37 +679,40 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'edit-images',
     useCases: ['edit-images', 'product-fashion-and-ads'],
     models: ['Qwen-Image-Edit'],
-    uses: null,
-    license: null,
+    uses: 15861,
+    license: 'open-source',
     publishedAt: null,
+    makes: 'picture',
+    collection: { title: 'Product & Ads', useCase: true },
+    downloadBytes: 26_700_000_000,
     media: [
       {
-        url: 'https://comfy.org/catalog-media/af0fa3c5-e00c-417b-bf91-d20575dabb58/524dfd59-62e1-4463-bbbe-d1a50dd31086',
+        url: sampleMedia('change-material-result.webp'),
         kind: 'image',
-        width: 1320,
-        height: 1320
+        width: 1280,
+        height: 1280
       },
       {
-        url: 'https://comfy.org/catalog-media/bbb1a62d-03f8-4ea2-a07d-3269c7023170/045c5fa1-1714-4a9a-8c9e-7cc47137d2e7',
+        url: sampleMedia('change-material-input.webp'),
         kind: 'image',
-        width: 1392,
-        height: 752
+        width: 1280,
+        height: 692
       },
       {
-        url: 'https://comfy.org/catalog-media/4b981587-1d4c-48ac-8158-588a3c461e72/83a2ee52-7158-477f-9c2a-ede0b1e98c1f',
+        url: sampleMedia('change-material-reference.webp'),
         kind: 'image',
-        width: 1392,
-        height: 752
+        width: 1280,
+        height: 692
       }
     ],
-    tutorialUrl: null
+    tutorialUrl: null,
+    badges: [NEW_BADGE]
   },
   {
     id: 'ad14ae6d-f3b8-464c-a88e-d768f799c242',
     title: 'Edit a selected region',
     description: 'Use an image, mask, and instruction to replace only the selected area.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/054003a2-c3dd-4482-809a-e05cc93ea42c/60858eb8-13ff-4dab-85c2-b0d46f0050d6',
+    thumbnailUrl: sampleMedia('edit-selected-region.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.3.64',
@@ -668,18 +722,21 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'edit-images',
     useCases: ['edit-images'],
     models: ['FLUX.1 Fill'],
-    uses: null,
-    license: null,
+    uses: 2400,
+    license: 'open-source',
     publishedAt: null,
+    makes: 'picture',
+    collection: { title: 'Image Tools', useCase: false },
+    downloadBytes: 23_800_000_000,
     media: [
       {
-        url: 'https://comfy.org/catalog-media/79a6f5c8-c031-4beb-826b-eb0a00028cce/538263a4-5d51-447c-bef9-fe83b9cdee77',
+        url: sampleMedia('edit-selected-region-result.webp'),
         kind: 'image',
         width: 1024,
         height: 1024
       },
       {
-        url: 'https://comfy.org/catalog-media/87b9635b-fc44-4174-b615-b393824d76e7/c813f4c1-38d1-4773-af22-76afb939f1c9',
+        url: sampleMedia('edit-selected-region-input.webp'),
         kind: 'image',
         width: 960,
         height: 960
@@ -691,8 +748,7 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     id: 'ae574655-5f6e-44c4-bd2a-cb8aa4dbbbc9',
     title: 'Turn an image into a video',
     description: 'Bring a still image to life by describing how it moves.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/a2ec2ee6-e0cf-4589-8eb7-fb61dbeeb375/783423e9-fedf-468e-887b-99f5f88a08fb',
+    thumbnailUrl: sampleMedia('image-to-video.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.22.0',
@@ -702,18 +758,21 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'animate-images',
     useCases: ['generate-video'],
     models: ['LTX-2.3'],
-    uses: null,
-    license: null,
+    uses: 17173,
+    license: 'open-source',
     publishedAt: null,
+    makes: 'video',
+    collection: { title: 'Video', useCase: false },
+    downloadBytes: 47_200_000_000,
     media: [
       {
-        url: 'https://comfy.org/catalog-media/b4f91e9a-522c-405b-bfe5-6490d3ee6c80/9548616e-7676-45c5-a34c-b8641a1db949',
+        url: sampleMedia('image-to-video-result.mp4'),
         kind: 'video',
-        width: 1280,
-        height: 704
+        width: 720,
+        height: 396
       },
       {
-        url: 'https://comfy.org/catalog-media/7a54cc6a-4977-47c7-ab0a-cbf3d6d79a1b/7fc249bc-107b-40a0-aac2-7bb2046d6224',
+        url: sampleMedia('image-to-video-input.webp'),
         kind: 'image',
         width: 350,
         height: 350
@@ -725,8 +784,7 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     id: 'bb82a512-a81c-45aa-8045-d3cd34045035',
     title: 'Copy movement from a video',
     description: 'Use a driving video to animate the character in your reference image.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/1696563d-25dd-474b-8d68-028f900d2192/c10a3a4a-502b-4b25-a663-aee01300418d',
+    thumbnailUrl: sampleMedia('motion-transfer.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.13.0',
@@ -736,18 +794,21 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'animate-images',
     useCases: ['animate-characters', 'vfx-and-motion-transfer'],
     models: ['Wan Animate'],
-    uses: null,
-    license: null,
+    uses: 5200,
+    license: 'open-source',
     publishedAt: null,
+    makes: 'video',
+    collection: { title: 'Character & Fashion', useCase: true },
+    downloadBytes: 38_000_000_000,
     media: [
       {
-        url: 'https://comfy.org/catalog-media/6db777ba-81b1-42ae-9a11-0f2978933d00/5d899a6a-ba38-441a-8758-36b94dccf795',
+        url: sampleMedia('motion-transfer-result.mp4'),
         kind: 'video',
-        width: 956,
-        height: 848
+        width: 720,
+        height: 638
       },
       {
-        url: 'https://comfy.org/catalog-media/1696563d-25dd-474b-8d68-028f900d2192/c10a3a4a-502b-4b25-a663-aee01300418d',
+        url: sampleMedia('motion-transfer.webp'),
         kind: 'image',
         width: 956,
         height: 848
@@ -760,8 +821,7 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     title: 'Create a video from references',
     description:
       'Combine two reference images into a video with consistent subjects and a scene you describe.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/2c712b0d-c9c2-4c52-9a8c-93c234e2df26/0a62b297-c82a-4eae-a9c3-fd3b599034fb',
+    thumbnailUrl: sampleMedia('video-from-references.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.33.0',
@@ -771,21 +831,23 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'generate-videos',
     useCases: ['generate-video'],
     models: ['MiniMax H3'],
-    uses: null,
-    license: null,
+    uses: 6582,
+    license: 'partner',
     publishedAt: null,
+    makes: 'video',
+    collection: { title: 'Video', useCase: false },
     media: [
       {
-        url: 'https://comfy.org/catalog-media/6221478c-128e-49d6-aa76-828e2d5b61df/4e37a696-01b2-401b-a432-d79ede69b2db',
+        url: sampleMedia('video-from-references-result.mp4'),
         kind: 'video',
-        width: 864,
-        height: 480
+        width: 720,
+        height: 400
       },
       {
-        url: 'https://comfy.org/catalog-media/94773ba5-872e-4abe-86f5-7d08b3bb026a/614db64b-7735-4aa5-892f-47d65f2ac9b4',
+        url: sampleMedia('video-from-references-reference.mp4'),
         kind: 'video',
-        width: 1376,
-        height: 768
+        width: 720,
+        height: 402
       }
     ],
     tutorialUrl: null
@@ -794,8 +856,7 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     id: '42054f11-7d38-4d2d-a154-f08c5c803ff4',
     title: 'Upscale a video',
     description: 'Increase video resolution and restore detail across the clip.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/c444aa42-8332-4d91-9141-3799bab8be9d/b6c5c6be-75b8-480f-a4ea-d718d0bda63c',
+    thumbnailUrl: sampleMedia('upscale-video.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.28.0',
@@ -805,18 +866,21 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'edit-videos',
     useCases: ['upscale-and-restore', 'edit-video'],
     models: ['SeedVR2'],
-    uses: null,
-    license: null,
+    uses: 1800,
+    license: 'open-source',
     publishedAt: null,
+    makes: 'video',
+    collection: { title: 'Video Tools', useCase: false },
+    downloadBytes: 9_100_000_000,
     media: [
       {
-        url: 'https://comfy.org/catalog-media/e86cd870-dd13-4a27-8d14-11e879f86326/d06d29b6-7cb1-4664-814c-2e824764a2a9',
+        url: sampleMedia('upscale-video-result.mp4'),
         kind: 'video',
-        width: 1080,
-        height: 1440
+        width: 540,
+        height: 720
       },
       {
-        url: 'https://comfy.org/catalog-media/d287731b-bf30-4f08-aea3-c90ed2ceb4d9/d5ac429f-05fe-41b1-8d89-853de9c6f68a',
+        url: sampleMedia('upscale-video-input.webp'),
         kind: 'image',
         width: 350,
         height: 350
@@ -828,8 +892,7 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     id: '4affe198-2de1-4313-943e-95fe75686718',
     title: 'Extend an image’s borders',
     description: 'Add space around an image and describe what should appear beyond its edges.',
-    thumbnailUrl:
-      'https://comfy.org/catalog-media/9b74ff56-0b8f-4327-a7b6-13a50a3a0712/d5e8f144-97f8-46b4-ae2e-8d26bbd0f50d',
+    thumbnailUrl: sampleMedia('extend-image-borders.webp'),
     canOpenLocal: true,
     canOpenCloud: true,
     minComfyUIVersion: '0.3.64',
@@ -839,18 +902,21 @@ export const EXPLORE_WORKFLOWS: CatalogWorkflow[] = [
     generationType: 'edit-images',
     useCases: ['edit-images'],
     models: ['FLUX.1 Fill'],
-    uses: null,
-    license: null,
+    uses: 900,
+    license: 'open-source',
     publishedAt: null,
+    makes: 'picture',
+    collection: { title: 'Image', useCase: false },
+    downloadBytes: 23_800_000_000,
     media: [
       {
-        url: 'https://comfy.org/catalog-media/b10469d0-5621-43c8-9d13-026206aafc53/b2046af8-4b0c-40b3-948f-880ec1888feb',
+        url: sampleMedia('extend-image-borders-result.webp'),
         kind: 'image',
-        width: 1824,
-        height: 1424
+        width: 1280,
+        height: 1000
       },
       {
-        url: 'https://comfy.org/catalog-media/a668988c-5169-4518-8278-1255017bc3f6/7adb2698-454b-48ae-8a73-bf6b67dc14e6',
+        url: sampleMedia('extend-image-borders-input.webp'),
         kind: 'image',
         width: 400,
         height: 400
@@ -903,7 +969,7 @@ export const WORKFLOW_NEEDS: CatalogWorkflowNeeds = {
       }),
       previewNode(2, 'LoadImage', [0, 200], {
         outputs: [['IMAGE', 'IMAGE']],
-        widgets: [['image', 'portrait.png']]
+        widgets: [['image', 'egyptian_queen.png']]
       }),
       previewNode(3, 'CLIPTextEncode', [300, 0], {
         inputs: [['clip', 'CLIP']],
@@ -981,11 +1047,25 @@ export const WORKFLOW_NEEDS: CatalogWorkflowNeeds = {
       sizeBytes: 9_447_702_218
     }
   ],
+  inputs: [
+    {
+      filename: 'egyptian_queen.png',
+      mediaType: 'image',
+      sizeBytes: 1_482_306,
+      previewUrl:
+        'https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/input/egyptian_queen.png'
+    }
+  ],
+  inputs3d: 0,
   missingByBuild: {
     'inst-comfyui': [],
     'inst-video-experiments': [
       'checkpoints/ltx-2.3-22b-dev-fp8.safetensors',
       'text_encoders/gemma_3_12B_it_fp4_mixed.safetensors'
     ]
+  },
+  missingInputsByBuild: {
+    'inst-comfyui': [],
+    'inst-video-experiments': ['egyptian_queen.png']
   }
 }
