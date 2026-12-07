@@ -1,3 +1,5 @@
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
+
 import {
   path,
   fs,
@@ -77,8 +79,9 @@ export async function handleDelete(ctx: ActionContext): Promise<ActionResult> {
   if (!markerContent) {
     return {
       ok: false,
-      message:
+      message: brandText(
         'Safety check failed: this directory was not created by Comfy Desktop. Use Forget to remove it from the list, then delete the files manually.'
+      )
     }
   }
   if (markerContent !== inst.id && markerContent !== 'tracked') {

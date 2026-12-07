@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { app } from 'electron'
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import {
   builtinDefaultInstallDir,
   cacheDir,
@@ -669,7 +670,7 @@ export function deletionRefusal(
   const kept = guard.keptPaths.find((p) => removesKept(p, resolved, scope))
   if (kept) return `would remove kept data: ${kept}`
   if (!guard.allowedRoots.some((root) => isSameOrInside(resolved, root))) {
-    return 'outside the folders Comfy Desktop writes'
+    return brandText('outside the folders Comfy Desktop writes')
   }
   return null
 }

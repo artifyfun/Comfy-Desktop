@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
+
 import { idpCallbackFailure, SignInFailure } from './signInFailure'
 
 export interface LoopbackListenerOptions {
@@ -29,7 +31,8 @@ function html(kind: 'success' | 'error' | 'invalid'): string {
       : 'Return to Comfy Desktop and try signing in again. You can close this window.'
   const icon = success ? '<path d="M20 6 9 17l-5-5" />' : '<path d="M12 8v5m0 3h.01" />'
 
-  return `<!doctype html>
+  // 品牌层：这张页在系统浏览器里打开，字面量保持上游原文，出口处替换。
+  return brandText(`<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -122,7 +125,7 @@ function html(kind: 'success' | 'error' | 'invalid'): string {
       <p class="local-note">This page is served locally by Comfy Desktop.</p>
     </main>
   </body>
-</html>`
+</html>`)
 }
 
 export function startLoopbackListener(options: LoopbackListenerOptions): Promise<LoopbackListener> {

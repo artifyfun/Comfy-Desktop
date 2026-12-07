@@ -1,3 +1,5 @@
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
+
 import type { FirebaseProjectConfig } from './config'
 import type { SupportedProvider } from './intercept'
 
@@ -161,7 +163,8 @@ function escapeHtml(s: string): string {
 }
 
 function shell(title: string, body: string): string {
-  return `<!DOCTYPE html>
+  // 品牌层：这些页面在系统浏览器里直接展示，字面量保持上游原文，出口处替换。
+  return brandText(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -176,7 +179,7 @@ function shell(title: string, body: string): string {
     ${body}
   </div>
 </body>
-</html>`
+</html>`)
 }
 
 export function renderDoneHtml(): string {
@@ -231,7 +234,7 @@ export function renderPopupBridgeHtml(
   const providerIconJson = JSON.stringify(PROVIDER_ICON[providerId])
   const sdkBase = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`
 
-  return `<!DOCTYPE html>
+  return brandText(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -402,5 +405,5 @@ export function renderPopupBridgeHtml(
     autoAttempt()
   </script>
 </body>
-</html>`
+</html>`)
 }

@@ -36,3 +36,14 @@ const brandingEnabled = !(runtimeEnv?.VITEST || runtimeEnv?.NODE_ENV === 'test')
 export function brandMessages<T>(value: T): T {
   return brandingEnabled ? brandMessageTree(value) : value
 }
+
+/**
+ * 单条硬编码文案按品牌输出，测试态原样返回。
+ *
+ * 用于主进程里没走 locales 的字面量（登录页 HTML、对话框、错误消息等）：
+ * 在出口处包一层即可，源字面量保持上游原文，后续 merge 不会产生冲突，
+ * 上游断言 "Comfy Desktop" 的用例在 vitest 下也不受影响（测试态直通）。
+ */
+export function brandText(value: string): string {
+  return brandingEnabled ? brandString(value) : value
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { brandMessageTree, brandMessages } from './brandMessages'
+import { brandMessageTree, brandMessages, brandText } from './brandMessages'
 
 describe('brandMessageTree', () => {
   it('replaces the app name in plain strings', () => {
@@ -45,5 +45,16 @@ describe('brandMessages', () => {
   it('stays out of the way under vitest so upstream message assertions keep their wording', () => {
     expect(process.env.VITEST).toBeTruthy()
     expect(brandMessages('Quit Comfy Desktop')).toBe('Quit Comfy Desktop')
+  })
+})
+
+describe('brandText', () => {
+  it('stays out of the way under vitest so upstream literals keep their wording', () => {
+    expect(process.env.VITEST).toBeTruthy()
+    expect(brandText('Quit Comfy Desktop')).toBe('Quit Comfy Desktop')
+  })
+
+  it('leaves other Comfy products and unrelated text alone', () => {
+    expect(brandText('ComfyUI and Comfy Cloud')).toBe('ComfyUI and Comfy Cloud')
   })
 })

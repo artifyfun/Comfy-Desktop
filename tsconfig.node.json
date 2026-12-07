@@ -18,6 +18,7 @@
   },
   "include": [
     "scripts/eslint/**/*.ts",
+    "scripts/brandProbe.ts",
     "electron.vite.config.*",
     "vitest.config.ts",
     "src/main/**/*",

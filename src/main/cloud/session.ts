@@ -1,4 +1,5 @@
 import type { TokenProvider } from '../comfybuilder'
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import * as mainTelemetry from '../lib/telemetry'
 import { isWorkspaceMintSwitchEnabled } from '../lib/workspaceMintSwitchFlag'
 import {
@@ -202,7 +203,9 @@ export class CloudSession {
   }
 
   private restartPendingLogin(): void {
-    this.loginAbort?.abort(new SignInFailure('Sign-in restarted from Comfy Desktop', 'restarted'))
+    this.loginAbort?.abort(
+      new SignInFailure(brandText('Sign-in restarted from Comfy Desktop'), 'restarted')
+    )
   }
 
   private async signInAtGeneration(generation: number, signal: AbortSignal): Promise<AuthStatus> {

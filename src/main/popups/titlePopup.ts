@@ -1,5 +1,6 @@
 import { ipcMain, shell, dialog, BrowserWindow } from 'electron'
 import type { WebContentsView } from 'electron'
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import { createWebContentsView } from '../lib/webContentsViewLifetime'
 import {
   OPEN_RUNNING_APP_CHANNEL,
@@ -568,7 +569,7 @@ export function buildTitlePopupMenuItems(entry: ComfyWindowEntry): TitlePopupMen
     { id: 'exit-window', label: 'Close window', labelKey: 'fileMenu.exitWindow' },
     {
       id: 'close-all-windows',
-      label: 'Quit Comfy Desktop',
+      label: brandText('Quit Comfy Desktop'),
       labelKey: 'fileMenu.exitAllWindows'
     }
   )

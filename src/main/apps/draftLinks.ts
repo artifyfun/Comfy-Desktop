@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import type { BrowserWindow, WebContents } from 'electron'
 
+import { brandMessages } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import type {
   DraftAppPasteAnswer,
   DraftAppRequest
@@ -31,7 +32,7 @@ export const DRAFT_REFUSED_EVENT = 'comfy.desktop.apps.draft_refused'
 
 export type DraftRefusal = 'bad_link' | 'signed_out' | 'not_staff' | 'account_changed'
 
-const REFUSAL_WORDS: Record<DraftRefusal, { title: string; message: string }> = {
+const REFUSAL_WORDS: Record<DraftRefusal, { title: string; message: string }> = brandMessages({
   bad_link: {
     title: "Couldn't open this draft app",
     message: 'This link does not point to a web page.'
@@ -49,23 +50,25 @@ const REFUSAL_WORDS: Record<DraftRefusal, { title: string; message: string }> = 
     title: "Couldn't open this draft app",
     message: 'The Comfy Cloud account changed while the draft app was loading. Open the link again.'
   }
-}
+})
 
-const PASTE_REFUSAL_WORDS: Record<DraftRefusal, { title: string; message: string }> = {
-  ...REFUSAL_WORDS,
-  bad_link: {
-    title: "Couldn't open this draft app",
-    message: 'Paste an https:// address, or http:// for this computer or your local network.'
-  },
-  signed_out: {
-    title: 'Sign in to open draft apps',
-    message: 'Sign in to Comfy Desktop with your @comfy.org account, then try again.'
-  },
-  account_changed: {
-    title: "Couldn't open this draft app",
-    message: 'The Comfy Cloud account changed while the draft app was loading. Try again.'
+const PASTE_REFUSAL_WORDS: Record<DraftRefusal, { title: string; message: string }> = brandMessages(
+  {
+    ...REFUSAL_WORDS,
+    bad_link: {
+      title: "Couldn't open this draft app",
+      message: 'Paste an https:// address, or http:// for this computer or your local network.'
+    },
+    signed_out: {
+      title: 'Sign in to open draft apps',
+      message: 'Sign in to Comfy Desktop with your @comfy.org account, then try again.'
+    },
+    account_changed: {
+      title: "Couldn't open this draft app",
+      message: 'The Comfy Cloud account changed while the draft app was loading. Try again.'
+    }
   }
-}
+)
 
 export interface DraftLinkDeps {
   isPackaged: () => boolean

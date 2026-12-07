@@ -15,6 +15,7 @@ import {
 import type { MessageBoxOptions, Tray, WebContentsView } from 'electron'
 import path from 'path'
 import fs from 'fs'
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import { normaliseFirstUseMode } from '@comfyorg/desktop-host-contract/src/shared/firstUseMode'
 
 // 开发调试：ARTIFY_DEV_DEBUG_PORT=9222 pnpm dev → 开 CDP 供浏览器自动化验收
@@ -1049,7 +1050,7 @@ async function explainDevCopyNotRunning(): Promise<void> {
   await dialog.showMessageBox({
     type: 'info',
     buttons: ['OK'],
-    message: 'Comfy Desktop is not running from source',
+    message: brandText('Comfy Desktop is not running from source'),
     detail: `This link opens the development copy in ${app.getAppPath()}. Start it there with pnpm run dev, then open the link again.`
   })
   app.quit()

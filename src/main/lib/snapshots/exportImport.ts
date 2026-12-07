@@ -2,6 +2,7 @@ import fs from 'fs'
 import os from 'os'
 import crypto from 'crypto'
 import path from 'path'
+import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import { isSafePathComponent } from '../cnr'
 import { isValidAmdMultiArchSource } from '../../sources/standalone/torchStackTypes'
 import type { TorchStackPackages } from '../../sources/standalone/torchStackTypes'
@@ -140,11 +141,13 @@ export function validateExportEnvelope(data: unknown): SnapshotExportEnvelope {
   if (!data || typeof data !== 'object') throw new Error('Invalid file: not a JSON object')
   const obj = data as Record<string, unknown>
   if (obj.type !== 'comfyui-desktop-2-snapshot')
-    throw new Error('Invalid file: not a Comfy Desktop snapshot export')
+    throw new Error(brandText('Invalid file: not a Comfy Desktop snapshot export'))
   if (obj.version !== 1 && obj.version !== 2) {
     if (typeof obj.version === 'number' && Number.isInteger(obj.version) && obj.version > 2)
       throw new Error(
-        `Unsupported snapshot version: ${obj.version}. This file was created by a newer version of Comfy Desktop; updating the app will likely allow importing it.`
+        brandText(
+          `Unsupported snapshot version: ${obj.version}. This file was created by a newer version of Comfy Desktop; updating the app will likely allow importing it.`
+        )
       )
     throw new Error(`Unsupported snapshot version: ${obj.version}`)
   }
