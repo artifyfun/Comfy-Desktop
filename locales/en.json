@@ -2490,6 +2490,7 @@
     "completed": "Completed",
     "thumbnailAlt": "Thumbnail of {name}",
     "statusWaiting": "Waiting…",
+    "freeSpaceToResume": "Free up disk space to resume",
     "statusPaused": "Paused · {progress}",
     "statusDownloaded": "Downloaded",
     "statusDownloadedSize": "Downloaded · {size}",

@@ -64,7 +64,11 @@ import {
   type FreshWindowBounds
 } from '../lib/defaultWindowSize'
 import { ensureSystemModal } from '../popups/systemModal'
-import { hideTitlePopupForParent, prewarmTitlePopup } from '../popups/titlePopup'
+import {
+  hideTitlePopupForParent,
+  prewarmTitlePopup,
+  showPendingDiskSpaceWarning
+} from '../popups/titlePopup'
 import { destroyPanelView, ensurePanelView } from './panelView'
 import { expectedPartitionFor } from './partition'
 import {
@@ -551,6 +555,7 @@ export function createHostWindow(opts: CreateHostWindowOpts): CreateHostWindowRe
 
   comfyWindow.on('focus', () => {
     const entry = comfyWindows.get(windowKey)
+    if (entry) showPendingDiskSpaceWarning(entry)
     if (entry?.installationId) {
       setLastFocusedInstallationId(entry.installationId)
     }
