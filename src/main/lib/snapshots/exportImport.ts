@@ -6,7 +6,7 @@ import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessa
 import { isSafePathComponent } from '../cnr'
 import { isValidAmdMultiArchSource } from '../../sources/standalone/torchStackTypes'
 import type { TorchStackPackages } from '../../sources/standalone/torchStackTypes'
-import { snapshotsDir, formatTimestamp } from './store'
+import { ensureSnapshotsDir, formatTimestamp } from './store'
 import * as telemetry from '../telemetry'
 import { VALID_PIP_NAME } from '../pip'
 import type { InstallModelList } from '../installModelList'
@@ -166,8 +166,7 @@ export async function importSnapshots(
   envelope: SnapshotExportEnvelope,
   installationId: string
 ): Promise<{ imported: number; filenames: string[] }> {
-  const dir = snapshotsDir(installPath)
-  await fs.promises.mkdir(dir, { recursive: true })
+  const dir = await ensureSnapshotsDir(installPath)
 
   const filenames: string[] = []
   const count = envelope.snapshots.length
