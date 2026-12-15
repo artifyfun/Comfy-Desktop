@@ -20,6 +20,7 @@ import {
   readInstallAttempt,
   readMacBundleId,
   readShipItReport,
+  rememberUpdateQuit,
   shipItLogPath,
   writeInstallAttempt,
   type InstallAttemptSource
@@ -33,6 +34,7 @@ import {
 } from './quit-state'
 import { _broadcastToRenderer, cancelAll, keepsComfyRunningWhenWindowCloses } from './ipc/shared'
 import { deriveAppChannel, emit as emitTelemetry } from './telemetry'
+import { knownComfyProcesses } from './comfyProcessRecord'
 import { buildErrorFields, errorTail } from '@comfyorg/desktop-host-contract/src/shared/errorEvent'
 import { scrubAll } from '@comfyorg/desktop-host-contract/src/shared/piiScrub'
 
@@ -650,7 +652,12 @@ export function recordStartupInstallBackstopRecovered(): void {
 let _processExitRecorded = false
 
 export function recordProcessExit(): void {
-  markInstallAttemptExit(getQuitReason())
+  const quitReason = getQuitReason()
+  markInstallAttemptExit(
+    quitReason,
+    new Date(),
+    quitReason === 'update-install' ? knownComfyProcesses() : []
+  )
   if (_processExitRecorded) return
   const targetVersion = _appUpdateState.version ?? _autoDownloadTriggeredFor
   if (!targetVersion && !_activeUpdateOperation) return
@@ -770,6 +777,7 @@ function reportPreviousInstallAttempt(): void {
     : running === record.fromVersion
       ? 'not_installed'
       : 'other_version'
+  rememberUpdateQuit(record, installed)
   if (!clearInstallAttempt() && !writeInstallAttempt({ ...record, reportedOutcome: outcome })) {
     logUpdate(
       'warn',
