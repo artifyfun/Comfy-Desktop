@@ -8,19 +8,31 @@
         </p>
       </div>
       <div class="header-actions">
-        <a-button :loading="loading" @click="refreshAll">
-          <template #icon><ReloadOutlined /></template>
-          刷新
-        </a-button>
-        <a-button @click="goQueue">
-          <template #icon><HistoryOutlined /></template>
-          任务队列
+        <button
+          type="button"
+          class="header-action-btn secondary"
+          :disabled="loading"
+          @click="refreshAll"
+        >
+          <LoadingOutlined v-if="loading" class="header-action-icon spinner" />
+          <ReloadOutlined v-else class="header-action-icon" />
+          <span>刷新</span>
+        </button>
+        <button type="button" class="header-action-btn secondary" @click="goQueue">
+          <HistoryOutlined class="header-action-icon" />
+          <span>任务队列</span>
           <span v-if="activeQueueCount > 0" class="queue-count">{{ activeQueueCount }}</span>
-        </a-button>
-        <a-button type="primary" size="large" :loading="extracting" @click="createFromCanvas">
-          <template #icon><PlusOutlined /></template>
-          {{ extracting ? '请在画布上点选参数…' : '从当前画布新建方案' }}
-        </a-button>
+        </button>
+        <button
+          type="button"
+          class="header-action-btn primary"
+          :disabled="extracting"
+          @click="createFromCanvas"
+        >
+          <LoadingOutlined v-if="extracting" class="header-action-icon spinner" />
+          <PlusOutlined v-else class="header-action-icon" />
+          <span>{{ extracting ? '请在画布上点选参数…' : '从当前画布新建方案' }}</span>
+        </button>
       </div>
     </header>
 
@@ -178,6 +190,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   HistoryOutlined,
+  LoadingOutlined,
 } from '@ant-design/icons-vue'
 import { useAppStore } from '@/stores/appStore'
 import { useBatchTaskStore } from '@/stores/batchTaskStore'
@@ -455,20 +468,95 @@ onMounted(async () => {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: center;
   gap: 10px;
+}
+.header-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    color 0.15s,
+    box-shadow 0.15s,
+    opacity 0.15s;
+}
+.header-action-btn.secondary {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(255, 255, 255, 0.84);
+}
+.header-action-btn.secondary:hover:not(:disabled) {
+  border-color: rgba(96, 165, 250, 0.48);
+  background: rgba(96, 165, 250, 0.1);
+  color: #fff;
+}
+.header-action-btn.primary {
+  border-color: var(--wb-accent, #1677ff);
+  background: var(--wb-accent, #1677ff);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(22, 119, 255, 0.18);
+}
+.header-action-btn.primary:hover:not(:disabled) {
+  border-color: var(--wb-accent-hover, #4096ff);
+  background: var(--wb-accent-hover, #4096ff);
+}
+.header-action-btn:focus-visible {
+  outline: 2px solid rgba(96, 165, 250, 0.8);
+  outline-offset: 2px;
+}
+.header-action-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+.header-action-btn.primary:disabled {
+  opacity: 0.82;
+}
+.header-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
+  line-height: 1;
+}
+.header-action-icon.spinner {
+  animation: header-action-spin 0.9s linear infinite;
+}
+@keyframes header-action-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .queue-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  margin-left: 6px;
+  flex-shrink: 0;
+  min-width: 19px;
+  height: 19px;
   padding: 0 5px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: #3b82f6;
   color: white;
   font-size: 11px;
+  font-weight: 600;
 }
 .library-toolbar {
   display: flex;
@@ -480,6 +568,72 @@ onMounted(async () => {
 .search-input {
   width: 360px;
   max-width: 100%;
+}
+:deep(.search-input.ant-input-affix-wrapper) {
+  width: 360px;
+  max-width: 100%;
+  height: 38px;
+  padding: 0 10px 0 12px;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(255, 255, 255, 0.88);
+  box-shadow: none;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    box-shadow 0.15s;
+}
+:deep(.search-input.ant-input-affix-wrapper:hover) {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: none;
+}
+:deep(.search-input.ant-input-affix-wrapper-focused) {
+  border-color: #3b82f6 !important;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2) !important;
+}
+:deep(.search-input .ant-input) {
+  height: 100%;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: 0;
+  background: transparent !important;
+  color: rgba(255, 255, 255, 0.88) !important;
+  box-shadow: none !important;
+  font-size: 13px;
+}
+:deep(.search-input .ant-input:hover),
+:deep(.search-input .ant-input:focus) {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+:deep(.search-input .ant-input::placeholder) {
+  color: rgba(255, 255, 255, 0.34);
+}
+:deep(.search-input .ant-input-prefix) {
+  margin-inline-end: 8px;
+  color: rgba(255, 255, 255, 0.42);
+}
+:deep(.search-input .ant-input-prefix .anticon) {
+  display: inline-flex;
+  align-items: center;
+  font-size: 14px;
+  line-height: 1;
+}
+:deep(.search-input .ant-input-suffix) {
+  margin-inline-start: 6px;
+}
+:deep(.search-input .ant-input-clear-icon) {
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 13px;
+}
+:deep(.search-input .ant-input-clear-icon:hover) {
+  color: rgba(255, 255, 255, 0.78);
 }
 .toolbar-summary {
   font-size: 12px;
