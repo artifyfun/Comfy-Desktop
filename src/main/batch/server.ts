@@ -59,6 +59,16 @@ export function createBatchApp(): express.Express {
       void Promise.resolve(handler(req, res)).catch((error: unknown) => fail(res, 500, error))
     }
 
+  batchApp.use((req, _res, next) => {
+    if (req.method === 'POST' && req.path === '/api/batch/start') {
+      const origin = activeComfyOrigin()
+      if (origin) {
+        setComfyOrigin(origin)
+        ;(req.body as { comfyOrigin?: string }).comfyOrigin = origin
+      }
+    }
+    next()
+  })
   batchApp.use(createBatchRouter())
 
   batchApp.post('/api/config', (_req, res) => {
