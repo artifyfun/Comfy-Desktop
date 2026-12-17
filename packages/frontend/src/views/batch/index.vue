@@ -8,7 +8,10 @@
 
     <div v-if="currentApp" class="run-scheme-bar">
       <div class="run-scheme-main">
-        <a-button class="back-library-btn" @click="goLibrary">← 方案库</a-button>
+        <a-button class="back-library-btn" @click="goLibrary">
+          <template #icon><LeftOutlined /></template>
+          方案库
+        </a-button>
         <div class="run-scheme-title">
           <span class="run-scheme-caption">当前方案</span>
           <strong>{{ currentApp.name }}</strong>
@@ -31,7 +34,8 @@
     <div class="main-content">
       <div class="flex justify-end mb-2" style="padding: 24px 0">
         <a-button @click="openHistoryDialog" class="nav-btn">
-          📝 {{ t('viewExecutionHistory') }}
+          <template #icon><FileTextOutlined /></template>
+          {{ t('viewExecutionHistory') }}
         </a-button>
       </div>
       <!-- 步骤指示器 -->
@@ -50,16 +54,22 @@
           <div class="source-types">
             <a-radio-group v-model:value="selectedSourceType" class="source-type-group">
               <a-radio-button value="directory" class="source-type-btn">
-                <template #icon><FolderOpenOutlined /></template>
-                {{ t('fileDirectory') }}
+                <span class="source-type-content">
+                  <FolderOpenOutlined class="source-type-icon" />
+                  <span>{{ t('fileDirectory') }}</span>
+                </span>
               </a-radio-button>
               <a-radio-button value="file" class="source-type-btn">
-                <template #icon><FileTextOutlined /></template>
-                {{ t('uploadFile') }}
+                <span class="source-type-content">
+                  <FileTextOutlined class="source-type-icon" />
+                  <span>{{ t('uploadFile') }}</span>
+                </span>
               </a-radio-button>
               <a-radio-button value="json" class="source-type-btn">
-                <template #icon><CodeOutlined /></template>
-                {{ t('writeJSON') }}
+                <span class="source-type-content">
+                  <CodeOutlined class="source-type-icon" />
+                  <span>{{ t('writeJSON') }}</span>
+                </span>
               </a-radio-button>
             </a-radio-group>
           </div>
@@ -434,17 +444,29 @@
 
           <!-- 操作按钮 -->
           <div class="custom-actions">
-            <button class="relative btn-primary" v-if="!isExecuting" @click="executeBatch">
-              ▶️ {{ t('startBatchExecution') }}
+            <button
+              class="relative btn-primary native-icon-btn"
+              v-if="!isExecuting"
+              @click="executeBatch"
+            >
+              <PlayCircleOutlined class="native-btn-icon" />
+              <span>{{ t('startBatchExecution') }}</span>
             </button>
-            <button class="btn-danger" v-else @click="stopExecution">
-              ⏹️ {{ t('stopExecution') }}
+            <button class="btn-danger native-icon-btn" v-else @click="stopExecution">
+              <StopOutlined class="native-btn-icon" />
+              <span>{{ t('stopExecution') }}</span>
             </button>
-            <button class="btn-default" @click="openOutputDirectory">
-              📂 {{ t('openOutputDirectory') }}
+            <button class="btn-default native-icon-btn" @click="openOutputDirectory">
+              <FolderOpenOutlined class="native-btn-icon" />
+              <span>{{ t('openOutputDirectory') }}</span>
             </button>
-            <button class="btn-default" v-if="executionLogs.length > 0" @click="clearLogs">
-              🧹 {{ t('clearLogs') }}
+            <button
+              class="btn-default native-icon-btn"
+              v-if="executionLogs.length > 0"
+              @click="clearLogs"
+            >
+              <ClearOutlined class="native-btn-icon" />
+              <span>{{ t('clearLogs') }}</span>
             </button>
           </div>
 
@@ -460,22 +482,30 @@
           <!-- 重启恢复后的暂停提示：需人工继续 -->
           <div class="queue-paused-banner" v-if="batchTaskStore.paused">
             <span class="queue-paused-text">应用重启后队列已暂停，排队任务不会自动执行</span>
-            <a-button size="small" type="primary" @click="handleResumeQueue">▶ 继续执行</a-button>
+            <a-button size="small" type="primary" @click="handleResumeQueue">
+              <template #icon><PlayCircleOutlined /></template>
+              继续执行
+            </a-button>
           </div>
           <div class="queue-header">
             <h4 class="queue-title">📋 任务队列</h4>
             <div class="queue-header-actions">
-              <a-button size="small" @click="goQueueDetail">📋 队列详情</a-button>
+              <a-button size="small" @click="goQueueDetail">
+                <template #icon><UnorderedListOutlined /></template>
+                队列详情
+              </a-button>
               <a-button
                 size="small"
                 danger
                 v-if="batchTaskStore.isRunning"
                 @click="stopAllExecution"
               >
-                ⏹️ 停止全部
+                <template #icon><StopOutlined /></template>
+                停止全部
               </a-button>
               <a-button size="small" v-if="finishedCount > 0" @click="handleClearFinished">
-                🧹 清空已完成
+                <template #icon><ClearOutlined /></template>
+                清空已完成
               </a-button>
             </div>
           </div>
@@ -508,18 +538,28 @@
                   size="small"
                   v-if="job.status === 'running'"
                   @click="handlePauseJob(job.id)"
-                  >⏸ 暂停</a-button
                 >
-                <a-button size="small" danger v-if="job.status === 'running'" @click="handleStopJob"
-                  >⏹ 停止</a-button
+                  <template #icon><PauseCircleOutlined /></template>
+                  暂停
+                </a-button>
+                <a-button
+                  size="small"
+                  danger
+                  v-if="job.status === 'running'"
+                  @click="handleStopJob"
                 >
+                  <template #icon><StopOutlined /></template>
+                  停止
+                </a-button>
                 <a-button
                   size="small"
                   type="primary"
                   v-if="job.status === 'paused'"
                   @click="handleResumeJob(job.id)"
-                  >▶ 继续</a-button
                 >
+                  <template #icon><PlayCircleOutlined /></template>
+                  继续
+                </a-button>
                 <a-button
                   size="small"
                   danger
@@ -531,8 +571,10 @@
                   size="small"
                   v-if="['completed', 'stopped', 'failed'].includes(job.status)"
                   @click="handleRerun(job)"
-                  >🔁 重跑</a-button
                 >
+                  <template #icon><RedoOutlined /></template>
+                  重跑
+                </a-button>
               </div>
               <div class="queue-progress">
                 <div
@@ -668,6 +710,12 @@ import {
   VideoCameraOutlined,
   SoundOutlined,
   InfoCircleOutlined,
+  PlayCircleOutlined,
+  PauseCircleOutlined,
+  StopOutlined,
+  ClearOutlined,
+  UnorderedListOutlined,
+  RedoOutlined,
 } from '@ant-design/icons-vue'
 
 const state = reactive({

@@ -55,7 +55,10 @@
       <!-- 重启恢复后的暂停提示：需人工继续 -->
       <div class="queue-paused-banner" v-if="store.paused">
         <span class="queue-paused-text">应用重启后队列已暂停，排队任务不会自动执行</span>
-        <a-button size="small" type="primary" @click="handleResumeQueue">▶ 继续执行</a-button>
+        <a-button size="small" type="primary" @click="handleResumeQueue">
+          <template #icon><PlayCircleOutlined /></template>
+          继续执行
+        </a-button>
       </div>
 
       <!-- 队列统计 + 批量操作 -->
@@ -69,10 +72,12 @@
         </div>
         <div class="ops-buttons">
           <a-button size="small" danger v-if="store.isRunning" @click="handleStopAll">
-            ⏹ 停止全部
+            <template #icon><StopOutlined /></template>
+            停止全部
           </a-button>
           <a-button size="small" v-if="doneCount > 0" @click="handleClearFinished">
-            🧹 清空已完成
+            <template #icon><ClearOutlined /></template>
+            清空已完成
           </a-button>
         </div>
       </div>
@@ -80,7 +85,10 @@
       <!-- 任务列表 -->
       <div v-if="store.queue.length === 0" class="queue-empty">
         <div class="empty-text">队列为空</div>
-        <a-button type="primary" @click="goCreateBatch">＋ 去创建批量任务</a-button>
+        <a-button type="primary" @click="goCreateBatch">
+          <template #icon><PlusOutlined /></template>
+          去创建批量任务
+        </a-button>
       </div>
       <div v-else class="job-list">
         <div v-for="job in store.queue" :key="job.id" class="job-card" :class="job.status">
@@ -106,18 +114,23 @@
               ghost
               v-if="job.status === 'running'"
               @click="handlePauseJob(job.id)"
-              >⏸ 暂停</a-button
             >
-            <a-button size="small" danger v-if="job.status === 'running'" @click="handleStopJob"
-              >⏹ 停止</a-button
-            >
+              <template #icon><PauseCircleOutlined /></template>
+              暂停
+            </a-button>
+            <a-button size="small" danger v-if="job.status === 'running'" @click="handleStopJob">
+              <template #icon><StopOutlined /></template>
+              停止
+            </a-button>
             <a-button
               size="small"
               type="primary"
               v-if="job.status === 'paused'"
               @click="handleResumeJob(job.id)"
-              >▶ 继续</a-button
             >
+              <template #icon><PlayCircleOutlined /></template>
+              继续
+            </a-button>
             <a-button
               size="small"
               danger
@@ -131,8 +144,10 @@
               ghost
               v-if="['completed', 'stopped', 'failed'].includes(job.status)"
               @click="handleRerun(job)"
-              >🔁 重新运行</a-button
             >
+              <template #icon><RedoOutlined /></template>
+              重新运行
+            </a-button>
             <a-button
               size="small"
               danger
@@ -251,7 +266,16 @@ const resultColumns = [
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { Modal } from 'ant-design-vue'
-import { LeftOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import {
+  ClearOutlined,
+  LeftOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  RedoOutlined,
+  ReloadOutlined,
+  StopOutlined,
+} from '@ant-design/icons-vue'
 import { useBatchTaskStore } from '@/stores/batchTaskStore'
 import { t } from '@/utils/i18n'
 import { showInfo, showSuccess } from '@/utils'

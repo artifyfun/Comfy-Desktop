@@ -115,14 +115,22 @@
       </div>
 
       <div class="panel-actions">
-        <button v-if="store.isRunning" class="btn" @click="handlePause">⏸ {{ t('pause') }}</button>
+        <button v-if="store.isRunning" class="btn" @click="handlePause">
+          <PauseCircleOutlined class="float-btn-icon" />
+          <span>{{ t('pause') }}</span>
+        </button>
         <button v-if="store.isRunning" class="btn btn-danger" @click="handleStop">
-          ⏹ {{ t('stopExecution') }}
+          <StopOutlined class="float-btn-icon" />
+          <span>{{ t('stopExecution') }}</span>
         </button>
         <button v-if="pausedJob" class="btn btn-ok" @click="handleResumeJob(pausedJob.id)">
-          ▶ {{ t('resume') }}
+          <PlayCircleOutlined class="float-btn-icon" />
+          <span>{{ t('resume') }}</span>
         </button>
-        <button class="btn btn-primary" @click="goDetail">📋 {{ t('batchQueueDetail') }}</button>
+        <button class="btn btn-primary" @click="goDetail">
+          <UnorderedListOutlined class="float-btn-icon" />
+          <span>{{ t('batchQueueDetail') }}</span>
+        </button>
       </div>
     </div>
   </div>
@@ -132,6 +140,12 @@
 import { computed, ref, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Modal } from 'ant-design-vue'
+import {
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  StopOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons-vue'
 import { useBatchTaskStore } from '@/stores/batchTaskStore'
 import { t } from '@/utils/i18n'
 import { showInfo } from '@/utils'
@@ -643,11 +657,18 @@ function goDetail() {
   gap: 8px;
   .btn {
     flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
     padding: 5px 0;
     border-radius: 6px;
     border: 1px solid var(--wb-stroke);
     background: rgba(255, 255, 255, 0.06);
     color: var(--wb-text);
+    font-family: inherit;
+    line-height: 1.2;
+    white-space: nowrap;
     cursor: pointer;
     &:hover {
       border-color: var(--wb-accent);
@@ -675,5 +696,14 @@ function goDetail() {
       }
     }
   }
+}
+
+.float-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 1;
 }
 </style>
