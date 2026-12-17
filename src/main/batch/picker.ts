@@ -98,6 +98,35 @@ export function buildPickerScript(
   function computeRects() {
     var rects = [];
     var canvasRect = canvasEl.getBoundingClientRect();
+    var domKeys = {};
+    var domNodes = document.querySelectorAll('[data-node-id]');
+    for (var di = 0; di < domNodes.length; di++) {
+      var domNode = domNodes[di];
+      var domNodeId = domNode.getAttribute('data-node-id');
+      if (domNodeId === null || domNodeId === '') continue;
+      var domWidgets = domNode.querySelectorAll('[data-testid="node-widget"][data-widget-name]');
+      for (var dwi = 0; dwi < domWidgets.length; dwi++) {
+        var domWidget = domWidgets[dwi];
+        var domWidgetName = domWidget.getAttribute('data-widget-name');
+        var domKey = keyOf(domNodeId, domWidgetName);
+        if (!byKey[domKey] || domKeys[domKey]) continue;
+        if (domWidget.getAttribute('data-widget-type') === 'button') continue;
+        var domRect = domWidget.getBoundingClientRect();
+        if (domRect.width < 12 || domRect.height < 6) continue;
+        if (domRect.right < canvasRect.left || domRect.left > canvasRect.right || domRect.bottom < canvasRect.top || domRect.top > canvasRect.bottom) continue;
+        domKeys[domKey] = true;
+        rects.push({
+          key: domKey,
+          nodeId: String(domNodeId),
+          widgetName: domWidgetName,
+          label: (domNode.getAttribute('data-node-type') || '节点') + ' · ' + domWidgetName,
+          left: domRect.left,
+          top: domRect.top,
+          width: domRect.width,
+          height: domRect.height
+        });
+      }
+    }
     var ds = canvas.ds || { scale: 1, offset: [0, 0] };
     var scale = ds.scale || 1;
     var offset = ds.offset || [0, 0];
@@ -110,7 +139,7 @@ export function buildPickerScript(
         var widget = widgets[wi];
         var key = keyOf(node.id, widget.name);
         var candidate = byKey[key];
-        if (!candidate) continue;
+        if (!candidate || domKeys[key]) continue;
         if (widget.type === 'button') continue;
         if (typeof node.isWidgetVisible === 'function' && !node.isWidgetVisible(widget)) continue;
         var widgetY = widget.last_y !== undefined ? widget.last_y : widget.y;
@@ -172,7 +201,18 @@ export function buildPickerScript(
         var el = document.createElement('div');
         el.className = 'artify-batch-picker-target';
         el.setAttribute('data-artify-picker-widget', rect.nodeId + '.' + rect.widgetName);
-        el.style.cssText = 'position:fixed;pointer-events:none;box-sizing:border-box;border-radius:7px;transition:background .08s,border-color .08s,box-shadow .08s;';
+        el.style.cssText = 'position:fixed;pointer-events:auto;cursor:pointer;box-sizing:border-box;border-radius:7px;transition:background .08s,border-color .08s,box-shadow .08s;';
+        let targetKey = rect.key;
+        el.addEventListener('pointerdown', function (event) {
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+        });
+        el.addEventListener('click', function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          if (state.active) toggle(targetKey);
+        });
         var badge = document.createElement('span');
         badge.style.cssText = 'position:absolute;right:-9px;top:-10px;min-width:20px;height:20px;padding:0 4px;box-sizing:border-box;border-radius:10px;display:flex;align-items:center;justify-content:center;font:700 12px/1 system-ui,-apple-system,sans-serif;';
         el.appendChild(badge);
