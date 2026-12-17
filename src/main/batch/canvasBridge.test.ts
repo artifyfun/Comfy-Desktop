@@ -45,7 +45,23 @@ describe('canvasBridge', () => {
     })
     const script = entry.comfyView.webContents.executeJavaScript.mock.calls[0]![0] as string
     expect(script).toContain('graphToPrompt')
-    expect(() => new Function(script)).not.toThrow()
+    const fakeWindow = {
+      app: {
+        graph: {},
+        graphToPrompt: vi.fn().mockResolvedValue({
+          output: { '3': { class_type: 'KSampler', inputs: { seed: 1 } } },
+          workflow: { nodes: [{ id: 1, type: 'KSampler' }], links: [] }
+        }),
+        extensionManager: {
+          workflow: { activeWorkflow: { name: '猫猫工作流', changeTracker: { activeState: null } } }
+        }
+      }
+    }
+    const raw = await new Function('window', `return ${script}`)(fakeWindow)
+    expect(JSON.parse(raw)).toMatchObject({
+      name: '猫猫工作流',
+      output: { '3': { inputs: { seed: 1 } } }
+    })
   })
 
   it('reports a clear error when no local ComfyUI window is open', async () => {
