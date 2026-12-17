@@ -117,11 +117,16 @@
         </section>
 
         <section class="candidate-section">
-          <a-button type="link" class="candidate-toggle" @click="candidatesOpen = !candidatesOpen">
-            <PlusOutlined />
-            可添加的输入（{{ unselectedDraft.length }}）
+          <button
+            type="button"
+            class="candidate-toggle"
+            :aria-expanded="candidatesOpen"
+            @click="candidatesOpen = !candidatesOpen"
+          >
+            <PlusOutlined class="candidate-toggle-icon" />
+            <span class="candidate-toggle-label">可添加的输入（{{ unselectedDraft.length }}）</span>
             <span class="toggle-arrow">{{ candidatesOpen ? '收起' : '展开' }}</span>
-          </a-button>
+          </button>
           <div v-if="candidatesOpen" class="candidate-box">
             <a-input
               v-model:value="candidateSearch"
@@ -798,13 +803,49 @@ async function openOnCanvas() {
   flex-shrink: 0;
 }
 .candidate-toggle {
-  padding-left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  margin: 0;
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #4096ff;
+  font: inherit;
   font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.candidate-toggle:hover {
+  color: #69b1ff;
+}
+.candidate-toggle:focus-visible {
+  outline: 2px solid rgba(64, 150, 255, 0.7);
+  outline-offset: 3px;
+}
+.candidate-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+.candidate-toggle-label {
+  display: inline-block;
+  line-height: 20px;
 }
 .toggle-arrow {
-  margin-left: 8px;
+  display: inline-block;
+  margin-left: 3px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
   font-size: 12px;
-  opacity: 0.6;
+  line-height: 16px;
+  color: rgba(147, 197, 253, 0.76);
 }
 .candidate-box {
   margin-top: 8px;
