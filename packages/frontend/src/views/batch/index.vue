@@ -6,7 +6,26 @@
       <p class="page-description">{{ t('batchModeDescription') }}</p>
     </div>
 
-    <WorkflowBar />
+    <div v-if="currentApp" class="run-scheme-bar">
+      <div class="run-scheme-main">
+        <a-button class="back-library-btn" @click="goLibrary">← 方案库</a-button>
+        <div class="run-scheme-title">
+          <span class="run-scheme-caption">当前方案</span>
+          <strong>{{ currentApp.name }}</strong>
+          <span class="run-scheme-count">{{ state.inputs.length }} 个批量参数</span>
+        </div>
+      </div>
+      <div class="run-scheme-actions">
+        <a-button @click="schemeDrawerOpen = true">编辑方案</a-button>
+        <a-button @click="goLibrary">切换方案</a-button>
+      </div>
+    </div>
+
+    <WorkflowDrawer
+      v-model:open="schemeDrawerOpen"
+      :workflow-id="currentApp?.id || ''"
+      @changed="handleSchemeChanged"
+    />
 
     <!-- 主要内容区域 -->
     <div class="main-content">
@@ -613,10 +632,10 @@
 
 <script setup>
 import { reactive, ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Modal } from 'ant-design-vue'
 import { useAppStore } from '@/stores/appStore'
-import WorkflowBar from '@/components/WorkflowBar/index.vue'
+import WorkflowDrawer from '@/components/WorkflowDrawer/index.vue'
 import { t } from '@/utils/i18n'
 import { showError, showSuccess, showInfo, uuidv4, getSeed, debounce } from '@/utils'
 import { deepClone } from '@/utils/common' // 拆分出仓时随本地定义一起被删，提交队列仍要用
@@ -659,6 +678,8 @@ const state = reactive({
 const appStore = useAppStore()
 const batchTaskStore = useBatchTaskStore()
 const router = useRouter()
+const route = useRoute()
+const schemeDrawerOpen = ref(false)
 
 const currentApp = ref(null)
 
@@ -828,7 +849,10 @@ const canProceed = computed(() => {
     case 0:
       return batchData.value.length > 0
     case 1:
-      return state.inputs.some((input) => input.valueMap || input.manualValue !== undefined)
+      return (
+        state.inputs.length === 0 ||
+        state.inputs.some((input) => input.valueMap || input.manualValue !== undefined)
+      )
     default:
       return true
   }
@@ -922,32 +946,75 @@ const previewColumns = computed(() => {
 })
 
 // 初始化
+function buildSchemeInputs(app, previousInputs = []) {
+  const previous = new Map(previousInputs.map((input) => [`${input.id}.${input.key}`, input]))
+  return (app.params || [])
+    .filter((param) => param.enabled !== false)
+    .slice()
+    .sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER))
+    .map((param) => {
+      const key = `${param.id}.${param.key}`
+      const existing = previous.get(key)
+      return {
+        id: param.id,
+        key: param.key,
+        label: param.description || param.label || param.key,
+        valueType: param.valueType || 'string',
+        valueMap: existing?.valueMap || null,
+        manualValue: existing?.manualValue,
+        manualInputValue: existing?.manualInputValue || '',
+      }
+    })
+}
+
+function applyCurrentApp(app, preserveInputs = false) {
+  currentApp.value = app
+  state.inputs = app ? buildSchemeInputs(app, preserveInputs ? state.inputs : []) : []
+}
+
 async function init() {
   await appStore.initConfig()
-  const app = await appStore.getAppById(appStore.config.activeAppId)
-  currentApp.value = app
-  if (!app) {
-    state.inputs = []
-    if (appStore.config.activeAppId) {
-      console.error('当前工作流不存在: activeAppId =', appStore.config.activeAppId)
-    }
+  const routeId = typeof route.params.id === 'string' ? route.params.id : ''
+  const targetId = routeId || appStore.config.activeAppId
+  if (!targetId) {
+    await router.replace('/batch')
     return
   }
-  const inputs = (currentApp.value.params || [])
-    .filter((param) => param.enabled !== false)
-    .map((param) => ({
-      id: param.id,
-      key: param.key,
-      label: param.description || param.label || param.key,
-      valueType: param.valueType || 'string',
-      valueMap: null,
-      manualValue: undefined,
-      manualInputValue: '',
-    }))
-
-  state.inputs = inputs
-  // 加载当前应用的执行记录
+  if (appStore.config.activeAppId !== targetId) {
+    try {
+      await appStore.selectWorkflow(targetId)
+    } catch (error) {
+      Modal.error({ title: '无法打开批量方案', content: error?.message || String(error) })
+      await router.replace('/batch')
+      return
+    }
+  }
+  const app = appStore.getAppById(targetId)
+  if (!app) {
+    Modal.error({
+      title: '方案不存在',
+      content: '这个批量方案可能已经被删除，请回到方案库重新选择。',
+    })
+    await router.replace('/batch')
+    return
+  }
+  applyCurrentApp(app)
   await ensureHistoryLoaded()
+}
+
+function handleSchemeChanged(updated) {
+  const targetId = currentApp.value?.id || updated?.id
+  if (!targetId) return
+  const app = appStore.getAppById(targetId)
+  if (!app) {
+    router.replace('/batch')
+    return
+  }
+  applyCurrentApp(app, true)
+}
+
+function goLibrary() {
+  router.push('/batch')
 }
 
 // 更新可用字段
@@ -1682,3 +1749,50 @@ watch(historyKey, (newKey) => {
 </script>
 
 <style lang="less" scoped src="./batch.less"></style>
+
+<style scoped>
+.run-scheme-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.run-scheme-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.run-scheme-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.run-scheme-caption {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.48);
+}
+.run-scheme-title strong {
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.94);
+}
+.run-scheme-count {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(96, 165, 250, 0.15);
+  color: #93c5fd;
+  font-size: 12px;
+}
+.run-scheme-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+</style>

@@ -52,10 +52,15 @@ export const useAppStore = defineStore('app', () => {
   function getAppById(id) {
     const workflow = workflows.value.find((w) => w.id === id)
     if (!workflow) return null
+    const selected = (workflow.params || [])
+      .filter((param) => param.enabled !== false)
+      .slice()
+      .sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER))
     return {
       id: workflow.id,
       name: workflow.name,
       params: workflow.params || [],
+      selectedParams: selected,
       template: {
         prompt: workflow.apiPrompt,
         workflow: workflow.workflowGraph,
@@ -89,11 +94,41 @@ export const useAppStore = defineStore('app', () => {
     return json.data
   }
 
+  async function pickWorkflowParams(id, options = {}) {
+    const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/pick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ openInCanvas: !!options.openInCanvas }),
+    })
+    const json = await readJson(res)
+    await refreshWorkflows()
+    return json.data
+  }
+
   async function updateWorkflow(id, patch) {
     const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/update`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
+    })
+    const json = await readJson(res)
+    await refreshWorkflows()
+    return json.data
+  }
+
+  async function duplicateWorkflow(id) {
+    const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/duplicate`, {
+      method: 'POST',
+    })
+    const json = await readJson(res)
+    await refreshWorkflows()
+    config.value = { ...config.value, activeAppId: json.data.id }
+    return json.data
+  }
+
+  async function refreshWorkflowFromCanvas(id) {
+    const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/update-from-canvas`, {
+      method: 'POST',
     })
     const json = await readJson(res)
     await refreshWorkflows()
@@ -125,7 +160,10 @@ export const useAppStore = defineStore('app', () => {
     updateConfig,
     selectWorkflow,
     extractFromCanvas,
+    pickWorkflowParams,
     updateWorkflow,
+    duplicateWorkflow,
+    refreshWorkflowFromCanvas,
     deleteWorkflow,
     openInCanvas,
   }

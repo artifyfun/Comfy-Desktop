@@ -13,6 +13,7 @@ export interface BatchParam {
   defaultValue: string | number | boolean
   description?: string
   enabled: boolean
+  order?: number
 }
 
 export interface BatchWorkflow {
@@ -76,7 +77,7 @@ export function extractParams(prompt: BatchWorkflow['apiPrompt']): BatchParam[] 
         label: `${title} · ${key}`,
         valueType,
         defaultValue: value,
-        enabled: true
+        enabled: false
       })
     }
   }
@@ -85,6 +86,103 @@ export function extractParams(prompt: BatchWorkflow['apiPrompt']): BatchParam[] 
 
 export function listWorkflows(): BatchWorkflow[] {
   return load().workflows
+}
+
+function paramKey(id: string, key: string): string {
+  return `${id}.${key}`
+}
+
+function uniqueCopyName(baseName: string, existingNames: Set<string>): string {
+  const root = `${baseName} 副本`
+  let name = root
+  for (let i = 2; existingNames.has(name); i++) name = `${root} (${i})`
+  return name
+}
+
+export function mergeSelectedParams(
+  workflow: BatchWorkflow,
+  selected: Array<{ id: string; key: string }>
+): BatchWorkflow['params'] {
+  const all = [...workflow.params]
+  const existing = new Set(all.map((p) => paramKey(String(p.id), p.key)))
+  for (const candidate of extractParams(workflow.apiPrompt)) {
+    const key = paramKey(String(candidate.id), candidate.key)
+    if (!existing.has(key)) {
+      all.push(candidate)
+      existing.add(key)
+    }
+  }
+  const order = new Map(
+    selected.map((item, index) => [paramKey(String(item.id), item.key), index] as const)
+  )
+  return all.map((param) => {
+    const index = order.get(paramKey(String(param.id), param.key))
+    if (index === undefined) {
+      const { order: _order, ...rest } = param
+      return { ...rest, enabled: false }
+    }
+    return { ...param, enabled: true, order: index }
+  })
+}
+
+export function duplicateWorkflow(id: string): BatchWorkflow | null {
+  const current = load()
+  const source = current.workflows.find((w) => w.id === id)
+  if (!source) return null
+  const now = new Date().toISOString()
+  const copy = JSON.parse(JSON.stringify(source)) as BatchWorkflow
+  copy.id = randomUUID()
+  copy.name = uniqueCopyName(source.name, new Set(current.workflows.map((w) => w.name)))
+  copy.createdAt = now
+  copy.updatedAt = now
+  current.workflows.push(copy)
+  current.activeId = copy.id
+  persist()
+  return copy
+}
+
+export function refreshWorkflowFromCanvas(
+  id: string,
+  extracted: {
+    buildId?: string
+    workflowGraph: Record<string, unknown> | null
+    apiPrompt: BatchWorkflow['apiPrompt']
+  }
+): { workflow: BatchWorkflow; added: number; removed: number; preserved: number } | null {
+  const current = load()
+  const workflow = current.workflows.find((w) => w.id === id)
+  if (!workflow) return null
+  const fresh = extractParams(extracted.apiPrompt)
+  const old = new Map(workflow.params.map((p) => [paramKey(String(p.id), p.key), p]))
+  const freshKeys = new Set(fresh.map((p) => paramKey(String(p.id), p.key)))
+  let added = 0
+  let preserved = 0
+  let removed = 0
+  for (const p of fresh) {
+    const previous = old.get(paramKey(String(p.id), p.key))
+    if (previous) preserved += 1
+    else added += 1
+  }
+  for (const p of workflow.params) {
+    if (!freshKeys.has(paramKey(String(p.id), p.key))) removed += 1
+  }
+  workflow.params = fresh.map((candidate) => {
+    const previous = old.get(paramKey(String(candidate.id), candidate.key))
+    if (!previous) return candidate
+    return {
+      ...candidate,
+      enabled: previous.enabled,
+      description: previous.description,
+      valueType: previous.valueType,
+      ...(typeof previous.order === 'number' ? { order: previous.order } : {})
+    }
+  })
+  workflow.workflowGraph = extracted.workflowGraph
+  workflow.apiPrompt = extracted.apiPrompt
+  if (extracted.buildId) workflow.buildId = extracted.buildId
+  workflow.updatedAt = new Date().toISOString()
+  persist()
+  return { workflow, added, removed, preserved }
 }
 
 export function getWorkflow(id: string): BatchWorkflow | null {

@@ -3,19 +3,26 @@ import path from 'node:path'
 import type { Server } from 'node:http'
 import { app } from 'electron'
 import { createBatchRouter } from './routes'
-import { findActiveComfyEntry, extractCurrentWorkflow, openWorkflowInCanvas } from './canvasBridge'
+import {
+  pickParametersOnCanvas,
+  extractCurrentWorkflow,
+  openWorkflowInCanvas
+} from './canvasBridge'
 import type { BatchParam } from './workflowStore'
 import { freeMemory, interrupt, setComfyOrigin } from './comfy'
 import {
   addWorkflow,
   deleteWorkflow,
+  duplicateWorkflow,
   getActiveWorkflow,
   getWorkflow,
   listWorkflows,
+  mergeSelectedParams,
+  refreshWorkflowFromCanvas,
   setActiveWorkflow,
   updateWorkflow
 } from './workflowStore'
-import { runningPortOf } from '../apps/localBuild'
+import { currentComfyOrigin, ensureComfyRuntime } from './runtime'
 import { sendWebhookNotification, scheduleSystemShutdown } from './systemActions'
 
 let server: Server | null = null
@@ -28,11 +35,15 @@ function uiDir(): string {
     : path.join(app.getAppPath(), 'src', 'main', 'batch', 'public')
 }
 
-function activeComfyOrigin(): string | null {
-  const entry = findActiveComfyEntry()
-  if (!entry?.installationId) return null
-  const port = runningPortOf(entry.installationId)
-  return port ? `http://127.0.0.1:${port}` : null
+async function focusBatchWorkbench(): Promise<void> {
+  try {
+    const { getBatchWindow } = await import('./window')
+    const win = getBatchWindow()
+    if (!win || win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  } catch {}
 }
 
 export function getBatchServerOrigin(): string {
@@ -59,21 +70,26 @@ export function createBatchApp(): express.Express {
       void Promise.resolve(handler(req, res)).catch((error: unknown) => fail(res, 500, error))
     }
 
-  batchApp.use((req, _res, next) => {
+  batchApp.use((req, res, next) => {
     if (req.method === 'POST' && req.path === '/api/batch/start') {
-      const origin = activeComfyOrigin()
-      if (origin) {
-        setComfyOrigin(origin)
-        ;(req.body as { comfyOrigin?: string }).comfyOrigin = origin
-      }
+      const body = req.body as { appId?: unknown; comfyOrigin?: string }
+      const workflow = typeof body.appId === 'string' ? getWorkflow(body.appId) : null
+      void ensureComfyRuntime(workflow)
+        .then(({ origin }) => {
+          setComfyOrigin(origin)
+          body.comfyOrigin = origin
+          next()
+        })
+        .catch((error: unknown) => fail(res, 400, error))
+      return
     }
     next()
   })
   batchApp.use(createBatchRouter())
 
   batchApp.post('/api/config', (_req, res) => {
-    const origin = activeComfyOrigin()
-    setComfyOrigin(origin)
+    const origin = currentComfyOrigin()
+    if (origin) setComfyOrigin(origin)
     const active = getActiveWorkflow()
     ok(res, {
       comfyHost: origin,
@@ -116,6 +132,52 @@ export function createBatchApp(): express.Express {
   )
 
   batchApp.post(
+    '/api/workflows/:id/duplicate',
+    route((req, res) => {
+      const workflow = duplicateWorkflow(String(req.params.id))
+      if (!workflow) return fail(res, 404, '工作流不存在')
+      ok(res, workflow)
+    })
+  )
+
+  batchApp.post(
+    '/api/workflows/:id/pick',
+    route(async (req, res) => {
+      const workflow = getWorkflow(String(req.params.id))
+      if (!workflow) return fail(res, 404, '工作流不存在')
+      const body = req.body as { openInCanvas?: boolean }
+      if (body.openInCanvas) {
+        const opened = await openWorkflowInCanvas(workflow)
+        if (!opened.opened) return fail(res, 400, opened.error || '无法在画布中打开方案')
+      }
+      const picked = await pickParametersOnCanvas(workflow)
+      await focusBatchWorkbench()
+      if (picked.cancelled) {
+        ok(res, { cancelled: true, workflow })
+        return
+      }
+      const latest = getWorkflow(workflow.id) ?? workflow
+      const updated = updateWorkflow(workflow.id, {
+        params: mergeSelectedParams(latest, picked.selected)
+      })
+      if (!updated) return fail(res, 404, '工作流不存在')
+      ok(res, { cancelled: false, workflow: updated })
+    })
+  )
+
+  batchApp.post(
+    '/api/workflows/:id/update-from-canvas',
+    route(async (req, res) => {
+      const workflow = getWorkflow(String(req.params.id))
+      if (!workflow) return fail(res, 404, '工作流不存在')
+      const extracted = await extractCurrentWorkflow()
+      const refreshed = refreshWorkflowFromCanvas(workflow.id, extracted)
+      if (!refreshed) return fail(res, 404, '工作流不存在')
+      ok(res, refreshed)
+    })
+  )
+
+  batchApp.post(
     '/api/workflows/:id/select',
     route((req, res) => {
       const workflow = setActiveWorkflow(String(req.params.id))
@@ -149,7 +211,7 @@ export function createBatchApp(): express.Express {
     route(async (req, res) => {
       const workflow = getWorkflow(String(req.params.id))
       if (!workflow) return fail(res, 404, '工作流不存在')
-      const origin = activeComfyOrigin()
+      const origin = currentComfyOrigin()
       if (origin) setComfyOrigin(origin)
       const result = await openWorkflowInCanvas(workflow)
       if (!result.opened) return fail(res, 400, result.error)
@@ -191,7 +253,7 @@ export function createBatchApp(): express.Express {
   batchApp.post(
     '/api/comfy/interrupt',
     route(async (_req, res) => {
-      const origin = activeComfyOrigin()
+      const origin = currentComfyOrigin()
       if (!origin) return fail(res, 400, '当前没有运行中的本地 ComfyUI 实例')
       setComfyOrigin(origin)
       await interrupt()
@@ -202,7 +264,7 @@ export function createBatchApp(): express.Express {
   batchApp.post(
     '/api/comfy/free',
     route(async (_req, res) => {
-      const origin = activeComfyOrigin()
+      const origin = currentComfyOrigin()
       if (!origin) return fail(res, 400, '当前没有运行中的本地 ComfyUI 实例')
       setComfyOrigin(origin)
       await freeMemory()

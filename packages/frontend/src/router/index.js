@@ -3,6 +3,10 @@ import { createRouter, createWebHistory } from 'vue-router'
 export const constantRoutes = [
   {
     path: '/batch',
+    component: () => import('@/views/library/index.vue'),
+  },
+  {
+    path: '/batch/run/:id',
     component: () => import('@/views/batch/index.vue'),
   },
   {

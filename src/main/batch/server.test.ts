@@ -5,11 +5,20 @@ import path from 'node:path'
 
 let tempDir = ''
 
-const canvasMocks = {
+const canvasMocks = vi.hoisted(() => ({
   extractCurrentWorkflow: vi.fn(),
   openWorkflowInCanvas: vi.fn(),
+  pickParametersOnCanvas: vi.fn(),
   findActiveComfyEntry: vi.fn(() => ({ installationId: 'build-1' }))
-}
+}))
+
+const runtimeMocks = vi.hoisted(() => ({
+  currentComfyOrigin: vi.fn(() => 'http://127.0.0.1:8188'),
+  ensureComfyRuntime: vi.fn(async () => ({
+    origin: 'http://127.0.0.1:8188',
+    installationId: 'build-1'
+  }))
+}))
 
 vi.mock('electron', () => ({
   app: {
@@ -19,9 +28,8 @@ vi.mock('electron', () => ({
   }
 }))
 vi.mock('./canvasBridge', () => canvasMocks)
-vi.mock('../apps/localBuild', () => ({
-  runningPortOf: (id: string) => (id === 'build-1' ? 8188 : null)
-}))
+vi.mock('./runtime', () => runtimeMocks)
+vi.mock('./window', () => ({ getBatchWindow: () => null }))
 
 const sampleExtraction = {
   name: '猫猫工作流',
@@ -63,6 +71,11 @@ afterAll(async () => {
 beforeEach(() => {
   canvasMocks.extractCurrentWorkflow.mockReset().mockResolvedValue(sampleExtraction)
   canvasMocks.openWorkflowInCanvas.mockReset().mockResolvedValue({ opened: true })
+  canvasMocks.pickParametersOnCanvas.mockReset()
+  runtimeMocks.ensureComfyRuntime.mockReset().mockResolvedValue({
+    origin: 'http://127.0.0.1:8188',
+    installationId: 'build-1'
+  })
 })
 
 describe('batch server workflow API', () => {
@@ -76,7 +89,7 @@ describe('batch server workflow API', () => {
     expect(cfg.json.data.serverHost).toBe(origin)
   })
 
-  it('extracts the active canvas workflow into saved selectable params', async () => {
+  it('extracts the active canvas workflow into saved unselected candidates', async () => {
     const extracted = await request('/api/workflows/extract-current', 'POST')
     expect(extracted.status).toBe(200)
     const workflow = extracted.json.data
@@ -84,6 +97,7 @@ describe('batch server workflow API', () => {
     expect(workflow.buildId).toBe('build-1')
     expect(workflow.workflowGraph.nodes).toHaveLength(1)
     expect(workflow.params.map((p: { key: string }) => p.key)).toEqual(['seed', 'steps', 'text'])
+    expect(workflow.params.every((p: { enabled: boolean }) => !p.enabled)).toBe(true)
 
     const listed = await request('/api/workflows')
     expect(listed.json.data).toHaveLength(1)
@@ -93,15 +107,111 @@ describe('batch server workflow API', () => {
     const updated = await request(`/api/workflows/${workflow.id}/update`, 'POST', {
       name: '猫猫批量',
       params: workflow.params.map((p: { key: string }) =>
-        p.key === 'text' ? { ...p, enabled: false, description: '提示词' } : p
+        p.key === 'seed'
+          ? { ...p, enabled: true, description: '随机种子', order: 0 }
+          : p.key === 'text'
+            ? { ...p, enabled: true, description: '提示词', order: 1 }
+            : p
       )
     })
     expect(updated.status).toBe(200)
     expect(updated.json.data.name).toBe('猫猫批量')
     expect(updated.json.data.params.find((p: { key: string }) => p.key === 'text')).toMatchObject({
-      enabled: false,
+      enabled: true,
+      description: '提示词',
+      order: 1
+    })
+  })
+
+  it('merges canvas picks in click order and leaves the draft untouched when cancelled', async () => {
+    const listed = await request('/api/workflows')
+    const workflow = listed.json.data[0]
+    canvasMocks.pickParametersOnCanvas.mockResolvedValueOnce({
+      cancelled: false,
+      selected: [
+        { id: '6', key: 'text' },
+        { id: '3', key: 'seed' }
+      ]
+    })
+    const picked = await request(`/api/workflows/${workflow.id}/pick`, 'POST', {})
+    expect(picked.status).toBe(200)
+    expect(picked.json.data.cancelled).toBe(false)
+    const params = picked.json.data.workflow.params
+    expect(params.find((p: { key: string }) => p.key === 'text')).toMatchObject({
+      enabled: true,
+      order: 0,
       description: '提示词'
     })
+    expect(params.find((p: { key: string }) => p.key === 'seed')).toMatchObject({
+      enabled: true,
+      order: 1,
+      description: '随机种子'
+    })
+    expect(params.find((p: { key: string }) => p.key === 'steps')?.enabled).toBe(false)
+
+    canvasMocks.pickParametersOnCanvas.mockResolvedValueOnce({ cancelled: true, selected: [] })
+    const cancelled = await request(`/api/workflows/${workflow.id}/pick`, 'POST', {})
+    expect(cancelled.json.data.cancelled).toBe(true)
+    expect(
+      cancelled.json.data.workflow.params.find((p: { key: string }) => p.key === 'text')?.order
+    ).toBe(0)
+
+    canvasMocks.pickParametersOnCanvas.mockResolvedValueOnce({ cancelled: true, selected: [] })
+    const reopened = await request(`/api/workflows/${workflow.id}/pick`, 'POST', {
+      openInCanvas: true
+    })
+    expect(reopened.json.success).toBe(true)
+    expect(canvasMocks.openWorkflowInCanvas).toHaveBeenCalledTimes(1)
+    expect(canvasMocks.openWorkflowInCanvas.mock.calls[0]![0].id).toBe(workflow.id)
+  })
+
+  it('updates the saved graph from canvas while preserving matching parameter settings', async () => {
+    const listed = await request('/api/workflows')
+    const workflow = listed.json.data[0]
+    canvasMocks.extractCurrentWorkflow.mockResolvedValueOnce({
+      name: '画布新名字',
+      buildId: 'build-1',
+      workflowGraph: { nodes: [{ id: 3 }, { id: 6 }, { id: 8 }], links: [] },
+      apiPrompt: {
+        '3': { class_type: 'KSampler', inputs: { seed: 99, steps: 30, model: ['4', 0] } },
+        '6': { class_type: 'CLIPTextEncode', inputs: { text: 'a dog' } },
+        '8': { class_type: 'Note', inputs: { note: 'hello' } }
+      }
+    })
+    const refreshed = await request(`/api/workflows/${workflow.id}/update-from-canvas`, 'POST')
+    expect(refreshed.status).toBe(200)
+    expect(refreshed.json.data.preserved).toBe(3)
+    expect(refreshed.json.data.added).toBe(1)
+    expect(refreshed.json.data.removed).toBe(0)
+    expect(refreshed.json.data.workflow.name).toBe('猫猫批量')
+    expect(refreshed.json.data.workflow.workflowGraph.nodes).toHaveLength(3)
+    const params = refreshed.json.data.workflow.params
+    expect(params.find((p: { key: string }) => p.key === 'seed')).toMatchObject({
+      defaultValue: 99,
+      enabled: true,
+      description: '随机种子',
+      order: 1
+    })
+    expect(params.find((p: { key: string }) => p.key === 'text')).toMatchObject({
+      defaultValue: 'a dog',
+      enabled: true,
+      description: '提示词',
+      order: 0
+    })
+    expect(params.find((p: { key: string }) => p.key === 'note')?.enabled).toBe(false)
+  })
+
+  it('duplicates a workflow as a new saved scheme', async () => {
+    const listed = await request('/api/workflows')
+    const workflow = listed.json.data[0]
+    const copied = await request(`/api/workflows/${workflow.id}/duplicate`, 'POST')
+    expect(copied.status).toBe(200)
+    expect(copied.json.data.id).not.toBe(workflow.id)
+    expect(copied.json.data.name).toBe('猫猫批量 副本')
+    expect(copied.json.data.params).toHaveLength(4)
+    expect((await request('/api/workflows')).json.data).toHaveLength(2)
+    expect((await request('/api/config', 'POST')).json.data.activeAppId).toBe(copied.json.data.id)
+    expect((await request('/api/workflows/missing/duplicate', 'POST')).status).toBe(404)
   })
 
   it('opens a saved workflow in the canvas through the official opener', async () => {
@@ -136,13 +246,35 @@ describe('batch server workflow API', () => {
     expect(res.json.success).toBe(false)
     expect(res.json.message).toContain('ComfyUI')
     expect((await request('/api/workflows/does-not-exist/open', 'POST')).status).toBe(404)
+    expect((await request('/api/workflows/does-not-exist/pick', 'POST', {})).status).toBe(404)
+    expect((await request('/api/workflows/does-not-exist/update-from-canvas', 'POST')).status).toBe(
+      404
+    )
   })
 
-  it('deletes a workflow and moves the active selection', async () => {
+  it('reports runtime startup failure before a batch starts', async () => {
+    const workflow = (await request('/api/workflows')).json.data[0]
+    runtimeMocks.ensureComfyRuntime.mockRejectedValueOnce(new Error('无法启动本地 ComfyUI'))
+    const res = await request('/api/batch/start', 'POST', {
+      appId: workflow.id,
+      prompt: workflow.apiPrompt,
+      inputsMapping: [],
+      items: [{ note: 'hello' }]
+    })
+    expect(res.status).toBe(400)
+    expect(res.json.success).toBe(false)
+    expect(res.json.message).toContain('无法启动本地 ComfyUI')
+    expect(runtimeMocks.ensureComfyRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({ id: workflow.id })
+    )
+  })
+
+  it('deletes workflows and moves the active selection', async () => {
     const listed = await request('/api/workflows')
-    const workflow = listed.json.data[0]
-    const deleted = await request(`/api/workflows/${workflow.id}/delete`, 'POST')
-    expect(deleted.json.data).toBe(true)
+    for (const workflow of listed.json.data) {
+      const deleted = await request(`/api/workflows/${workflow.id}/delete`, 'POST')
+      expect(deleted.json.data).toBe(true)
+    }
     expect((await request('/api/workflows')).json.data).toEqual([])
   })
 })
