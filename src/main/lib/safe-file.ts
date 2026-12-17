@@ -86,7 +86,7 @@ export interface SafeWriteOptions {
   durable?: boolean
 }
 
-function writeTmpSync(tmpPath: string, data: string | Uint8Array, durable: boolean): void {
+function writeTmpSync(tmpPath: string, data: string, durable: boolean): void {
   if (!durable) {
     fs.writeFileSync(tmpPath, data, 'utf-8')
     return
@@ -100,27 +100,9 @@ function writeTmpSync(tmpPath: string, data: string | Uint8Array, durable: boole
   }
 }
 
-function renameWithRetrySync(tmpPath: string, filePath: string): void {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      fs.renameSync(tmpPath, filePath)
-      return
-    } catch (err) {
-      if (isTransientFsError(err) && attempt < RENAME_RETRIES) {
-        sleepSync(RENAME_DELAY_MS * (attempt + 1))
-        continue
-      }
-      try {
-        fs.unlinkSync(tmpPath)
-      } catch {}
-      throw err
-    }
-  }
-}
-
 export function writeFileSafe(
   filePath: string,
-  data: string | Uint8Array,
+  data: string,
   options: SafeWriteOptions = {}
 ): void {
   const tmpPath = filePath + '.tmp'
@@ -132,42 +114,21 @@ export function writeFileSafe(
       fs.copyFileSync(filePath, bakPath)
     } catch {}
   }
-  renameWithRetrySync(tmpPath, filePath)
-  if (options.durable) fsyncDirBestEffort(path.dirname(filePath))
-}
-
-export type DurableWrite = 'synced' | 'directory_unsynced'
-
-function directorySyncIsSupported(): boolean {
-  return process.platform !== 'win32'
-}
-
-export function writeFileDurablySync(
-  filePath: string,
-  data: string | Uint8Array,
-  tmpPath: string
-): DurableWrite {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  try {
-    writeTmpSync(tmpPath, data, true)
-  } catch (err) {
+  for (let attempt = 0; ; attempt++) {
     try {
-      fs.unlinkSync(tmpPath)
-    } catch {}
-    throw err
-  }
-  renameWithRetrySync(tmpPath, filePath)
-  if (!directorySyncIsSupported()) return 'synced'
-  try {
-    const fd = fs.openSync(path.dirname(filePath), 'r')
-    try {
-      fs.fsyncSync(fd)
-    } finally {
-      fs.closeSync(fd)
+      fs.renameSync(tmpPath, filePath)
+      if (options.durable) fsyncDirBestEffort(path.dirname(filePath))
+      return
+    } catch (err) {
+      if (isTransientFsError(err) && attempt < RENAME_RETRIES) {
+        sleepSync(RENAME_DELAY_MS * (attempt + 1))
+        continue
+      }
+      try {
+        fs.unlinkSync(tmpPath)
+      } catch {}
+      throw err
     }
-    return 'synced'
-  } catch {
-    return 'directory_unsynced'
   }
 }
 

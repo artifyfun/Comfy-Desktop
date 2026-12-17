@@ -31,7 +31,6 @@ type DefaultedSettingKey =
   | 'cacheDir'
   | 'maxCachedDownloads'
   | 'onAppClose'
-  | 'workbenchAgentAccess'
   | 'modelsDirs'
   | 'inputDir'
   | 'outputDir'
@@ -215,8 +214,7 @@ export const defaults: SettingsDefaults = {
   modelsDirs: [path.join(SHARED_ROOT, 'models')],
   inputDir: path.join(SHARED_ROOT, 'input'),
   outputDir: path.join(SHARED_ROOT, 'output'),
-  installDir: builtinDefaultInstallDir(),
-  workbenchAgentAccess: 'standard'
+  installDir: builtinDefaultInstallDir()
 }
 
 const systemDefault = defaults.modelsDirs[0]!

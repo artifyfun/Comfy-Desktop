@@ -103,8 +103,6 @@ export function buildElectronApi(): ElectronApi {
     terminalResize: (installationId, cols, rows) =>
       ipcRenderer.invoke('terminal-resize', installationId, cols, rows),
     terminalRestart: (installationId) => ipcRenderer.invoke('terminal-restart', installationId),
-    // Artify embedded MCP server
-    getMcpConfig: () => ipcRenderer.invoke('desktop2-get-mcp-config'),
     openInstallWindow: (installationId) =>
       ipcRenderer.invoke('open-install-window', installationId),
     closeComfyWindow: (installationId, opts) =>
@@ -143,14 +141,20 @@ export function buildElectronApi(): ElectronApi {
       return () => ipcRenderer.removeListener('catalog:workflows-arriving', handler)
     },
     openCatalogWorkflow: (id) => ipcRenderer.invoke('catalog:open-workflow', id),
+    listRecentWorkflows: (buildIds, workspaceId) =>
+      ipcRenderer.invoke('workflows:list-recent', buildIds, workspaceId),
+    openRecentWorkflow: ({ installationId, path, workspaceId, account }) =>
+      ipcRenderer.invoke('workflows:open-recent', { installationId, path, workspaceId, account }),
     catalogLocalBuildVersions: () => ipcRenderer.invoke('catalog:local-build-versions'),
     catalogWorkflowNeeds: (id) => ipcRenderer.invoke('catalog:workflow-needs', id),
+    catalogMachine: () => ipcRenderer.invoke('catalog:machine'),
     launchCatalogWorkflow: (id, target, workspaceId, options) =>
       ipcRenderer.invoke('catalog:launch-workflow', id, target, workspaceId, options),
     downloadCatalogWorkflowFile: (id, build, workspaceId, file) =>
       ipcRenderer.invoke('catalog:download-workflow-file', id, build, workspaceId, file),
     cancelCatalogWorkflowFile: (id, build, file) =>
       ipcRenderer.invoke('catalog:cancel-workflow-file', id, build, file),
+    openCatalogModelAccess: (url) => ipcRenderer.invoke('catalog:open-model-access', url),
     onCatalogWorkflowFileProgress: (callback) => {
       const handler = (_event: IpcRendererEvent, progress: CatalogWorkflowFileProgress): void =>
         callback(progress)
@@ -216,7 +220,7 @@ export function buildElectronApi(): ElectronApi {
       return () => ipcRenderer.removeListener('apps:outputs', handler)
     },
     sendAppOutputAction: (action) => ipcRenderer.send('apps:output-action', action),
-    sendAppRequest: (text) => ipcRenderer.invoke('apps:send-request', text),
+    sendAppRequest: (request) => ipcRenderer.invoke('apps:send-request', request),
     getBuildStorageSnapshot: () => ipcRenderer.invoke('comfy-window:build-storage-snapshot'),
     openGlobalSettings: (tab, opts) =>
       ipcRenderer.send(
@@ -270,6 +274,7 @@ export function buildElectronApi(): ElectronApi {
     getLaunchingInstances: () => ipcRenderer.invoke('get-launching-instances'),
     getStoppingInstances: () => ipcRenderer.invoke('get-stopping-instances'),
     getActiveOperations: () => ipcRenderer.invoke('get-active-operations'),
+    isInstallRunning: () => ipcRenderer.invoke('is-install-running'),
     getLastCrashError: (installationId: string) =>
       ipcRenderer.invoke('get-last-crash-error', installationId),
     getCrashInstances: () => ipcRenderer.invoke('get-crash-instances'),
@@ -339,6 +344,7 @@ export function buildElectronApi(): ElectronApi {
       return () => ipcRenderer.removeListener('credit-balance:changed', handler)
     },
     getCloudFreeRunsEnabled: () => ipcRenderer.invoke('get-cloud-free-runs-enabled'),
+    getManagedBuildsEnabled: () => ipcRenderer.invoke('get-managed-builds-enabled'),
     quitApp: () => ipcRenderer.invoke('quit-app'),
     relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
     resetZoom: () => ipcRenderer.invoke('reset-zoom'),
@@ -372,7 +378,22 @@ export function buildElectronApi(): ElectronApi {
         ipcRenderer.invoke('comfybuilder:promoteLocalInstance', installationId),
       openAgentApp: (app, prompt) => ipcRenderer.invoke('comfybuilder:openAgentApp', app, prompt),
       prepareDeployHandoff: (installationId) =>
-        ipcRenderer.invoke('comfybuilder:prepareDeployHandoff', installationId)
+        ipcRenderer.invoke('comfybuilder:prepareDeployHandoff', installationId),
+      listCloudBuilds: () => ipcRenderer.invoke('comfybuilder:listCloudBuilds'),
+      runCloudBuildAction: (deploymentId, action) =>
+        ipcRenderer.invoke('comfybuilder:runCloudBuildAction', deploymentId, action),
+      openOnPlatform: (target) => ipcRenderer.invoke('comfybuilder:openOnPlatform', target),
+      openCloudBuild: (deploymentId, title) =>
+        ipcRenderer.invoke('comfybuilder:openCloudBuild', deploymentId, title),
+      cloudBuildLink: (deploymentId) =>
+        ipcRenderer.invoke('comfybuilder:cloudBuildLink', deploymentId),
+      cloudBuildDetails: (deploymentId) =>
+        ipcRenderer.invoke('comfybuilder:cloudBuildDetails', deploymentId),
+      cloudBuildContents: (deploymentId) =>
+        ipcRenderer.invoke('comfybuilder:cloudBuildContents', deploymentId),
+      updateCloudBuild: (deploymentId, releaseId) =>
+        ipcRenderer.invoke('comfybuilder:updateCloudBuild', deploymentId, releaseId),
+      hasWorkspaceBuilds: () => ipcRenderer.invoke('comfybuilder:hasWorkspaceBuilds')
     },
 
     listModelDownloads: () => ipcRenderer.invoke('model-download-list'),
@@ -597,6 +618,11 @@ export function buildElectronApi(): ElectronApi {
         ipcRenderer.send('telemetry:registerProperties', properties)
       } catch {}
     },
+    telemetryRelayReady: () => {
+      try {
+        ipcRenderer.send('telemetry:relayReady')
+      } catch {}
+    },
     telemetryGetExperimentFlag: (key) => ipcRenderer.invoke('telemetry:getExperimentFlag', key),
     telemetryRecordExposure: (payload) => {
       try {
@@ -667,21 +693,6 @@ export function buildElectronApi(): ElectronApi {
         )
       ipcRenderer.on('panel-trigger-overlay', handler)
       return () => ipcRenderer.removeListener('panel-trigger-overlay', handler)
-    },
-
-    // ArtifyLab (AI agent surface) — mirrors the legacy preload bridge
-    // (`window.electronAPI.artify.*`) on the new `window.api` surface.
-    artify: {
-      selectFile: (data) => ipcRenderer.invoke('artify-selectFile', data),
-      getConfig: (data) => ipcRenderer.invoke('artify-getConfig', data),
-      loadComfyUI: (data) => ipcRenderer.invoke('artify-loadComfyUI', data),
-      loadArtifyLab: (data) => ipcRenderer.invoke('artify-loadArtifyLab', data),
-      getAppInfo: () => ipcRenderer.invoke('artify-getAppInfo'),
-      openOutputFolder: () => ipcRenderer.invoke('artify-openOutputFolder'),
-      getOutputPath: () => ipcRenderer.invoke('artify-getOutputPath'),
-      scanFolder: (folderPath) => ipcRenderer.invoke('artify-scanFolder', folderPath),
-      openRootFolder: (folderName) => ipcRenderer.invoke('artify-openRootFolder', folderName),
-      openCMD: (type) => ipcRenderer.invoke('artify-openCMD', type)
     }
   }
 }

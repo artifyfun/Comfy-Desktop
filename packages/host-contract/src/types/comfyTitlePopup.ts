@@ -145,6 +145,13 @@ export type PopupDownloadAction =
 
 export type PopupSettingsTab = 'comfy' | 'directories' | 'downloads' | 'global' | 'global-storage'
 
+export type ShellUiSource = 'bundled' | 'main'
+
+export interface ShellUiSourceStatus {
+  source: ShellUiSource
+  commit?: string
+}
+
 export interface ComfyTitlePopupBridge {
   platform: NodeJS.Platform
   activate(id: string): void
@@ -179,6 +186,10 @@ export interface ComfyTitlePopupBridge {
   onDidHide(cb: () => void): () => void
   onGlobalSettingsSnapshot(cb: (snapshot: PopupGlobalSettingsSnapshot) => void): () => void
   onGlobalSettingsAuthChanged(cb: () => void): () => void
+  globalSettingsShellUiSource?(): Promise<ShellUiSourceStatus | null>
+  globalSettingsSetShellUiSource?(
+    source: ShellUiSource
+  ): Promise<'ready' | 'no-build' | 'unavailable'>
   globalSettingsUpdateField(
     fieldId: string,
     value: unknown
@@ -189,6 +200,7 @@ export interface ComfyTitlePopupBridge {
   globalSettingsOpenLogsFolder(): void
   globalSettingsRevealPath(path: string): void
   globalSettingsOpenExternal(url: string): void
+  globalSettingsRuntimeVersion?(): Promise<string>
   globalSettingsCheckForUpdate(): Promise<{ available: boolean; version?: string; error?: string }>
   globalSettingsDownloadUpdate(): Promise<void>
   globalSettingsInstallUpdate(): void

@@ -28,7 +28,11 @@ import type { BetaActivationNotice } from './betaActivationNotice'
 export type { BetaActivationNotice }
 
 import type { KnownSettingKey, KnownSettings } from './settings'
-import type { ComfyDesktopOpenInComfy, ComfyDesktopRun } from './comfyDesktopBridge'
+import type {
+  ComfyDesktopMachine,
+  ComfyDesktopOpenInComfy,
+  ComfyDesktopRun
+} from './comfyDesktopBridge'
 
 export interface CoachmarkBeakPayload {
   beakFraction: number
@@ -69,10 +73,82 @@ export interface DevPlatformBuild {
   state: DevPlatformBuildState
   blockedReason?: string
   targetOs?: string[]
+  runsOnCloud?: boolean
   releaseTargets?: DevPlatformBuildTarget[]
   minDesktopVersion?: string
   installedVersion?: number
 }
+
+export type DevPlatformCloudBuildStatus =
+  'running' | 'deploying' | 'starting' | 'stopping' | 'stopped' | 'failed'
+
+export interface DevPlatformCloudBuild {
+  deploymentId: string
+  buildId: string
+  name: string
+  deploymentName?: string
+  version?: number
+  status: DevPlatformCloudBuildStatus
+  updatedAt: string
+}
+
+export interface DevPlatformCloudBuildNode {
+  name: string
+  version?: string
+}
+
+export interface DevPlatformCloudBuildModel {
+  type: string
+  filename: string
+}
+
+export interface DevPlatformCloudBuildContents {
+  customNodes: DevPlatformCloudBuildNode[]
+  models: DevPlatformCloudBuildModel[]
+}
+
+export interface DevPlatformCloudBuildDeploymentSettings {
+  gpu?: string
+  region?: string
+  minWorkers?: number
+  maxWorkers?: number
+  keepWarmSeconds?: number
+  startupArgs?: string[]
+  editor?: boolean
+}
+
+export interface DevPlatformCloudBuildUpdate {
+  releaseId: string
+  version: number
+}
+
+export interface DevPlatformCloudBuildPendingUpdate {
+  releaseId?: string
+  version?: number
+  failed?: boolean
+}
+
+export interface DevPlatformCloudBuildDetails {
+  releaseId: string
+  updateChecked: boolean
+  pendingUpdate?: DevPlatformCloudBuildPendingUpdate
+  comfyuiVersion?: string
+  comfyuiCommit?: string
+  torchVersion?: string
+  cudaVersion?: string
+  pythonVersion?: string
+  spendCredits7d?: number
+  canReadSpend?: boolean
+  deployment: DevPlatformCloudBuildDeploymentSettings
+  update?: DevPlatformCloudBuildUpdate
+}
+
+export type CloudBuildAction = 'start' | 'stop' | 'delete'
+
+export type CloudBuildActionResult = { ok: true } | { ok: false; message: string }
+
+export type PlatformPageTarget =
+  { kind: 'build'; buildId: string } | { kind: 'deployment'; deploymentId: string }
 
 export type AddFailureReason = 'location'
 
@@ -230,6 +306,17 @@ export type DraftAppRequest =
 export type DraftAppPasteAnswer =
   { kind: 'asked' } | { kind: 'refused'; title: string; message: string }
 
+export type AppRequestUsage = 'personal' | 'freelance' | 'inHouse' | 'building' | 'learning'
+
+export type AppRequestTeam = 'aiStudio' | 'brand' | 'agency' | 'film' | 'game' | 'design' | 'other'
+
+export interface AppRequest {
+  usage: AppRequestUsage
+  team: AppRequestTeam
+  teamOther: string
+  app: string
+}
+
 export interface AppRun {
   appId: string
   running: boolean
@@ -330,10 +417,28 @@ export interface CatalogWorkflow {
   collection?: CatalogWorkflowCollection
 }
 
+export interface RecentWorkflow {
+  id: string
+  title: string
+  path: string
+  installationId: string
+  buildName: string
+  where: 'local' | 'cloud'
+  modifiedAt: number
+  workspaceId: string
+  account: string
+}
+
+export type RecentWorkflowOpen = Pick<
+  RecentWorkflow,
+  'installationId' | 'path' | 'workspaceId' | 'account'
+>
+
 export interface CatalogWorkflowModel {
   filename: string
   directory: string
   sizeBytes: number | null
+  gatedRepoUrl?: string
 }
 
 export interface CatalogWorkflowInput {
@@ -835,18 +940,6 @@ export interface TerminalRestore {
   buffer: string[]
   size: { cols: number; rows: number }
   exited: boolean
-}
-
-/** Connection info for Artify's embedded MCP server (A UI apps exposed as
- *  MCP tools) — shown by the mcp-setup panel and the A UI settings modal. */
-export interface McpConfigInfo {
-  url: string
-  token: string
-  /** Number of A UI apps currently exposed as `run__<id>` MCP tools. */
-  appCount: number
-  /** Address the artify server is bound to (default loopback). */
-  listenHost: string
-  loopback: boolean
 }
 
 export type CrashKind =
@@ -1490,9 +1583,6 @@ export interface ElectronApi {
   terminalWrite(installationId: string, data: string): Promise<void>
   terminalResize(installationId: string, cols: number, rows: number): Promise<void>
   terminalRestart(installationId: string): Promise<TerminalRestore>
-  /** Connection info for the embedded MCP server (endpoint/token/tool count).
-   *  `null` when the artify server layer is unavailable. */
-  getMcpConfig(): Promise<McpConfigInfo | null>
   openInstallWindow(installationId: string): Promise<boolean>
   closeComfyWindow(installationId: string, opts?: CloseComfyWindowOptions): Promise<boolean>
   closeHostWindow(): Promise<boolean>
@@ -1524,8 +1614,11 @@ export interface ElectronApi {
   savedCatalogWorkflows(): Promise<CatalogWorkflow[] | null>
   onCatalogWorkflowsArriving(callback: (cards: CatalogWorkflow[]) => void): () => void
   openCatalogWorkflow(id: string): Promise<boolean>
+  listRecentWorkflows(buildIds: string[], workspaceId: string): Promise<RecentWorkflow[]>
+  openRecentWorkflow(workflow: RecentWorkflowOpen): Promise<CatalogWorkflowLaunch>
   catalogLocalBuildVersions(): Promise<Record<string, string | null>>
   catalogWorkflowNeeds(id: string): Promise<CatalogWorkflowNeeds | null>
+  catalogMachine(): Promise<ComfyDesktopMachine>
   launchCatalogWorkflow(
     id: string,
     target: CatalogWorkflowTarget,
@@ -1539,6 +1632,7 @@ export interface ElectronApi {
     file: CatalogWorkflowFile
   ): Promise<CatalogWorkflowFileDownload>
   cancelCatalogWorkflowFile(id: string, build: string, file: CatalogWorkflowFile): Promise<void>
+  openCatalogModelAccess(url: string): Promise<boolean>
   onCatalogWorkflowFileProgress(
     callback: (progress: CatalogWorkflowFileProgress) => void
   ): () => void
@@ -1564,7 +1658,7 @@ export interface ElectronApi {
   acceptDraftApp(token: string): Promise<DraftAppRequest | null>
   onAppOutputs(callback: (appId: string, outputs: AppOutputs | null) => void): () => void
   sendAppOutputAction(action: AppOutputAction): void
-  sendAppRequest(text: string): Promise<boolean>
+  sendAppRequest(request: AppRequest | string): Promise<boolean>
   getBuildStorageSnapshot(): Promise<BuildStorageSnapshot>
   openGlobalSettings(
     tab?: 'general' | 'updates' | 'storage' | 'advanced' | 'logs',
@@ -1593,6 +1687,7 @@ export interface ElectronApi {
   getLaunchingInstances(): Promise<{ installationId: string; installationName: string }[]>
   getStoppingInstances(): Promise<string[]>
   getActiveOperations(): Promise<{ installationId: string; actionId: string; sessionId?: string }[]>
+  isInstallRunning(): Promise<boolean>
   getLastCrashError(installationId: string): Promise<ComfyExitedData | null>
   getCrashInstances(): Promise<ComfyExitedData[]>
   cancelLaunch(): Promise<void>
@@ -1674,6 +1769,7 @@ export interface ElectronApi {
   refreshCreditBalance(): Promise<CreditBalanceState>
   onCreditBalanceChanged(callback: (state: CreditBalanceState) => void): Unsubscribe
   getCloudFreeRunsEnabled(): Promise<boolean>
+  getManagedBuildsEnabled?(): Promise<boolean>
   quitApp(): Promise<void>
   relaunchApp(): Promise<void>
   resetZoom(): Promise<void>
@@ -1700,6 +1796,18 @@ export interface ElectronApi {
     promoteLocalInstance(installationId: string): Promise<PromoteLocalInstanceResult>
     openAgentApp(app: AgentApp, prompt: string): Promise<boolean>
     prepareDeployHandoff(installationId: string): Promise<DeployHandoffResult>
+    listCloudBuilds?(): Promise<DevPlatformCloudBuild[]>
+    runCloudBuildAction?(
+      deploymentId: string,
+      action: CloudBuildAction
+    ): Promise<CloudBuildActionResult>
+    openOnPlatform?(target: PlatformPageTarget): Promise<void>
+    openCloudBuild?(deploymentId: string, title?: string): Promise<void>
+    cloudBuildLink?(deploymentId: string): Promise<string | null>
+    cloudBuildDetails?(deploymentId: string): Promise<DevPlatformCloudBuildDetails | null>
+    cloudBuildContents?(deploymentId: string): Promise<DevPlatformCloudBuildContents | null>
+    updateCloudBuild?(deploymentId: string, releaseId: string): Promise<CloudBuildActionResult>
+    hasWorkspaceBuilds?(): Promise<boolean>
   }
 
   checkForUpdate(): Promise<{ available: boolean; version?: string; error?: string }>
@@ -1777,6 +1885,7 @@ export interface ElectronApi {
     properties?: Record<string, unknown>
   }): void
   registerTelemetryProperties(properties: Record<string, unknown>): void
+  telemetryRelayReady?(): void
   telemetryGetExperimentFlag(key: string): Promise<string | boolean | null>
   telemetryRecordExposure(payload: {
     experimentKey: string
@@ -1821,37 +1930,6 @@ export interface ElectronApi {
       successChoice?: boolean
     }) => void
   ): Unsubscribe
-
-  // ArtifyLab (AI agent surface) — bridged from the legacy artifylab
-  // service layer via `artify-*` IPC channels (see registerArtifyHandlers).
-  artify: {
-    selectFile(data: Record<string, unknown>): Promise<string | undefined>
-    getConfig(data: Record<string, unknown>): Promise<Record<string, unknown>>
-    loadComfyUI(data: Record<string, unknown>): Promise<void>
-    loadArtifyLab(data: Record<string, unknown>): Promise<void>
-    getAppInfo(): Promise<{ version: string; name: string; repository: string }>
-    openOutputFolder(): Promise<{ success: boolean; path?: string; error?: string }>
-    getOutputPath(): Promise<{ success: boolean; path?: string; error?: string }>
-    scanFolder(folderPath: string): Promise<
-      {
-        fullPath: string
-        fileName: string
-        extension: string
-        size: number
-        isDirectory: boolean
-        lastModified: Date
-        relativePath: string
-      }[]
-    >
-    openRootFolder(folderName: string): Promise<{
-      success: boolean
-      path?: string
-      openedFolder?: string
-      message?: string
-      error?: string
-    }>
-    openCMD(type: string): Promise<{ success: boolean; cmd?: string; error?: string }>
-  }
 }
 
 export const LOCAL_ASSETS_SOURCE = 'local'

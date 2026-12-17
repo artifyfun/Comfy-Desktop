@@ -1,11 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as IpcModule from '../lib/ipc'
-import type * as ProcessErrorHandlersModule from '../lib/processErrorHandlers'
 import type * as SettingsModule from '../settings'
 
 const mocks = vi.hoisted(() => ({
-  forwardDatadogError: vi.fn((_payload: { source: string; level?: string }) => {}),
   stopRunning: vi.fn(async (_id?: string) => {}),
   keepComfyRunning: undefined as boolean | undefined
 }))
@@ -40,11 +38,6 @@ vi.mock('../lib/firebaseAuthIdentity', () => ({
   activateFirebaseAuthReporter: () => {},
   deactivateFirebaseAuthReporter: () => {}
 }))
-vi.mock('../lib/processErrorHandlers', async (importOriginal) => ({
-  ...(await importOriginal<typeof ProcessErrorHandlersModule>()),
-  forwardDatadogError: (payload: { source: string; level?: string }) =>
-    mocks.forwardDatadogError(payload)
-}))
 vi.mock('../lib/comfyDownloadManager', () => ({
   attachSessionDownloadHandler: () => {}
 }))
@@ -59,7 +52,7 @@ import {
   type SessionInfo
 } from '../lib/ipc/shared'
 import { attachInstall, setAttachFactories } from './attach'
-import { CRASH_RELOAD_DELAYS_MS, navigatorFor } from './buildNavigator'
+import { navigatorFor } from './buildNavigator'
 import { comfyWindows, getEntryByInstallationId, nextWindowKey } from './registry'
 import type { ComfyWindowEntry } from './registry'
 
@@ -101,7 +94,6 @@ beforeEach(() => {
   _runningSessions.clear()
   _operationAborts.clear()
   mocks.stopRunning.mockClear()
-  mocks.forwardDatadogError.mockClear()
   mocks.keepComfyRunning = undefined
   setAttachFactories({
     comfyZoomResets: new Map(),
@@ -175,6 +167,66 @@ describe('closing the window of a build', () => {
     entry._installCleanup?.()
 
     expect(mocks.stopRunning).toHaveBeenCalledWith(STUDIO)
+  })
+})
+
+describe('a window for one Cloud deployment', () => {
+  const CLOUD = { id: 'cloud', name: 'Comfy Cloud', sourceId: 'cloud' } as InstallationRecord
+
+  function showDeployment(entry: ComfyWindowEntry, deploymentId: string): void {
+    attachInstall(entry, {
+      installation: CLOUD,
+      comfyUrl: `https://cloud.comfy.org/?workspace=ws-1&deployment=${deploymentId}`,
+      isLocal: false,
+      cloudDeploymentId: deploymentId
+    })
+  }
+
+  it('sits beside the Comfy Cloud window instead of taking its place', () => {
+    const cloud = openWindow()
+    attachInstall(cloud, {
+      installation: CLOUD,
+      comfyUrl: 'https://cloud.comfy.org',
+      isLocal: false
+    })
+    const deployment = openWindow()
+    showDeployment(deployment, 'd1')
+
+    expect(deployment.cloudDeploymentId).toBe('d1')
+    expect(getEntryByInstallationId(CLOUD.id)).toBe(cloud)
+  })
+
+  it('closes without ending the Comfy Cloud session or the Comfy Cloud window', () => {
+    _runningSessions.set(CLOUD.id, { port: 0, mode: 'window', proc: null } as SessionInfo)
+    const cloud = openWindow()
+    attachInstall(cloud, {
+      installation: CLOUD,
+      comfyUrl: 'https://cloud.comfy.org',
+      isLocal: false
+    })
+    const deployment = openWindow()
+    showDeployment(deployment, 'd1')
+
+    deployment._installCleanup?.()
+
+    expect(mocks.stopRunning).not.toHaveBeenCalled()
+    expect(deployment.installationId).toBeNull()
+    expect(deployment.cloudDeploymentId).toBeNull()
+    expect(getEntryByInstallationId(CLOUD.id)).toBe(cloud)
+  })
+
+  it('resets the zoom of its own page only', () => {
+    const zooms = new Map<string, unknown>()
+    setAttachFactories({
+      comfyZoomResets: zooms as never,
+      relaunchStates: new Map(),
+      computeInstallUpdateAvailable: async () => ({ available: false })
+    })
+    const deployment = openWindow()
+    showDeployment(deployment, 'd1')
+
+    expect(deployment.resetZoom).toBeTypeOf('function')
+    expect(zooms.has(CLOUD.id)).toBe(false)
   })
 })
 
@@ -295,68 +347,5 @@ describe('a window opened while its build is still starting', () => {
 
     expect(getEntryByInstallationId(STUDIO), 'the window belongs to the build').toBe(entry)
     expect(loadURL, 'nothing to load before ComfyUI runs').not.toHaveBeenCalled()
-  })
-})
-
-describe('a build window whose page keeps crashing', () => {
-  function openCrashingWindow(): {
-    entry: ComfyWindowEntry
-    crash: () => void
-    loadURL: ReturnType<typeof vi.fn>
-  } {
-    const entry = openWindow()
-    const listeners: Array<[string, (...args: unknown[]) => void]> = []
-    const loadURL = vi.fn(async () => {})
-    Object.assign(entry.comfyView.webContents, {
-      loadURL,
-      stop: vi.fn(),
-      getURL: () => 'https://cloud.comfy.org',
-      on: (event: string, listener: (...args: unknown[]) => void) => {
-        listeners.push([event, listener])
-      }
-    })
-    const crash = (): void => {
-      for (const [name, listener] of listeners) {
-        if (name === 'render-process-gone') listener({}, { reason: 'launch-failed', exitCode: 18 })
-      }
-    }
-    return { entry, crash, loadURL }
-  }
-
-  const sources = (): string[] => mocks.forwardDatadogError.mock.calls.map(([p]) => p.source)
-
-  it('reports each crash and reloads the page right away the first time', () => {
-    const { entry, crash, loadURL } = openCrashingWindow()
-    showBuild(entry, false)
-    loadURL.mockClear()
-
-    crash()
-
-    expect(sources()).toEqual(['comfy-window-render-process-gone'])
-    expect(loadURL).toHaveBeenCalledTimes(1)
-  })
-
-  it('stops reloading after repeated crashes and reports that once as critical', () => {
-    vi.useFakeTimers()
-    try {
-      const { entry, crash } = openCrashingWindow()
-      showBuild(entry, false)
-
-      for (const delay of CRASH_RELOAD_DELAYS_MS) {
-        crash()
-        vi.advanceTimersByTime(delay)
-      }
-      expect(sources()).not.toContain('comfy-window-crash-reloads-stopped')
-
-      crash()
-
-      const stopped = mocks.forwardDatadogError.mock.calls
-        .map(([p]) => p)
-        .filter((p) => p.source === 'comfy-window-crash-reloads-stopped')
-      expect(stopped).toHaveLength(1)
-      expect(stopped[0]?.level).toBe('critical')
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })

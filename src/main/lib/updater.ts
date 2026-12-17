@@ -20,7 +20,6 @@ import {
   readInstallAttempt,
   readMacBundleId,
   readShipItReport,
-  rememberUpdateQuit,
   shipItLogPath,
   writeInstallAttempt,
   type InstallAttemptSource
@@ -34,7 +33,7 @@ import {
 } from './quit-state'
 import { _broadcastToRenderer, cancelAll, keepsComfyRunningWhenWindowCloses } from './ipc/shared'
 import { deriveAppChannel, emit as emitTelemetry } from './telemetry'
-import { knownComfyProcesses } from './comfyProcessRecord'
+import { endRunCleanly, resumeRun } from './runMarker'
 import { buildErrorFields, errorTail } from '@comfyorg/desktop-host-contract/src/shared/errorEvent'
 import { scrubAll } from '@comfyorg/desktop-host-contract/src/shared/piiScrub'
 
@@ -414,6 +413,7 @@ function bindUpdaterEvents(): void {
     })
     _activeUpdateOperation = null
     clearQuitReason()
+    if (operation === 'apply_restart') resumeRun()
     _autoDownloadTriggeredFor = null
     _userInitiatedDownload = false
     if (_appUpdateState.kind === 'downloading') {
@@ -621,6 +621,7 @@ export function installUpdate(userInitiated = true): void {
       startedAt: Date.now()
     }
     setQuitReason('update-install')
+    endRunCleanly()
     if (process.platform === 'darwin') {
       app.releaseSingleInstanceLock()
     }
@@ -628,6 +629,7 @@ export function installUpdate(userInitiated = true): void {
   } catch (err) {
     _activeUpdateOperation = null
     clearQuitReason()
+    resumeRun()
     emitDesktopUpdateError('apply_restart', err, {
       userInitiated,
       source: updateSource
@@ -652,12 +654,7 @@ export function recordStartupInstallBackstopRecovered(): void {
 let _processExitRecorded = false
 
 export function recordProcessExit(): void {
-  const quitReason = getQuitReason()
-  markInstallAttemptExit(
-    quitReason,
-    new Date(),
-    quitReason === 'update-install' ? knownComfyProcesses() : []
-  )
+  markInstallAttemptExit(getQuitReason())
   if (_processExitRecorded) return
   const targetVersion = _appUpdateState.version ?? _autoDownloadTriggeredFor
   if (!targetVersion && !_activeUpdateOperation) return
@@ -777,7 +774,6 @@ function reportPreviousInstallAttempt(): void {
     : running === record.fromVersion
       ? 'not_installed'
       : 'other_version'
-  rememberUpdateQuit(record, installed)
   if (!clearInstallAttempt() && !writeInstallAttempt({ ...record, reportedOutcome: outcome })) {
     logUpdate(
       'warn',

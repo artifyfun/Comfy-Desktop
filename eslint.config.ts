@@ -43,13 +43,6 @@ export default defineConfig([
       'node_modules/*',
       '.claude/**',
       '.worktrees/**',
-      'packages/**',
-      'src/main/artifylab/**',
-      'scripts/wb-*',
-      'scripts/smoke-*',
-      'electron.vite.config.*.mjs',
-      'acceptance/**',
-      'docs/**',
       'packages/comfyui-desktop-bridge-types/*.d.ts'
     ]
   },
@@ -60,7 +53,7 @@ export default defineConfig([
       parserOptions: {
         ...commonParserOptions,
         projectService: {
-          allowDefaultProject: ['eslint.config.ts', 'vitest.setup.ts']
+          allowDefaultProject: ['eslint.config.ts', 'vitest.config.ts', 'vitest.setup.ts']
         }
       }
     }
@@ -91,7 +84,7 @@ export default defineConfig([
       'unused-imports': unusedImports
     },
     rules: {
-      'desktop/no-comments': 'off',
+      'desktop/no-comments': 'error',
       '@typescript-eslint/ban-ts-comment': ['error', { 'ts-expect-error': false }],
       'no-empty': ['error', { allowEmptyCatch: true }],
       '@typescript-eslint/no-explicit-any': 'warn',
@@ -124,7 +117,7 @@ export default defineConfig([
   },
   {
     files: publishedApiSpecs,
-    rules: { 'desktop/no-comments': 'off' }
+    rules: { 'desktop/no-comments': ['error', { allowDocComments: true }] }
   },
   {
     files: ['./src/main/**/*.ts'],

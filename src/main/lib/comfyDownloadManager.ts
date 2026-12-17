@@ -8,9 +8,13 @@ import * as settings from '../settings'
 import * as installations from '../installations'
 import { findInstallationIdByComfySender } from '../host/registry'
 import { expectedPartitionFor } from '../host/partition'
+import { downloadSessionByName, downloadSessionName } from './huggingFaceSession'
 import { TEMP_DIR_NAME } from './models'
 import { _broadcastToRenderer } from './ipc/shared'
-import { ALLOWED_EXTENSIONS, stripQueryParams } from './downloadFilename'
+import {
+  ALLOWED_EXTENSIONS,
+  stripQueryParams
+} from '@comfyorg/desktop-host-contract/src/shared/catalogWorkflowGraph'
 import type { ComfyTemplateInputReference } from '@comfyorg/desktop-host-contract/src/types/comfyDesktopBridge'
 import {
   buildExistenceCandidates,
@@ -311,6 +315,7 @@ interface RetryParams {
   filename: string
   window?: BrowserWindow
   senderContents?: Electron.WebContents
+  session?: Electron.Session
   directory?: string
   outputDir?: string
   authToken?: string
@@ -766,7 +771,8 @@ function adoptJoinerUrlPolicy(
       expectedSize: existing.expectedSize ?? 0,
       directory: existing.directory,
       filename: existing.filename,
-      urlPolicy: name
+      urlPolicy: name,
+      sessionName: downloadSessionName(existing.explicitSession)
     })
   ) {
     return false
@@ -990,6 +996,7 @@ async function runModelTransport(pending: PendingDownload): Promise<void> {
     filename: pending.filename,
     installationId: pending.installationId,
     session: sess,
+    sessionName: downloadSessionName(pending.explicitSession),
     expectedSize: pending.expectedSize,
     sha256: pending.sha256,
     ...(pending.validateUrl ? { validateUrl: pending.validateUrl } : {}),
@@ -1110,6 +1117,7 @@ export async function startManagedModelJob(opts: ModelJobOptions): Promise<Model
     directory,
     window: opts.window,
     senderContents: opts.senderContents,
+    session: opts.session,
     installationId: resolvedInstallId,
     savePath,
     sha256,
@@ -1313,7 +1321,8 @@ export async function startManagedModelJob(opts: ModelJobOptions): Promise<Model
       filename,
       installationId: resolvedInstallId ?? undefined,
       sha256,
-      urlPolicy: downloadUrlPolicyName(pending.validateUrl)
+      urlPolicy: downloadUrlPolicyName(pending.validateUrl),
+      sessionName: downloadSessionName(pending.explicitSession)
     })
     pending.starting = false
     if (!staged) {
@@ -2161,6 +2170,7 @@ export function retryDownload(ref: string): boolean {
       directory: params.directory ?? '',
       window: win ?? undefined,
       senderContents: sender,
+      session: params.session,
       installationId: params.installationId,
       sha256: params.sha256,
       validateUrl: params.validateUrl,
@@ -2501,6 +2511,7 @@ async function doInitializeModelDownloads(): Promise<ModelDownloadStartupSafety>
     ) {
       continue
     }
+    const restoredSession = downloadSessionByName(meta.sessionName)
 
     const id = meta.jobId && !pendingDownloads.has(meta.jobId) ? meta.jobId : randomUUID()
     const progress: DownloadProgress & { id: string } = {
@@ -2533,6 +2544,7 @@ async function doInitializeModelDownloads(): Promise<ModelDownloadStartupSafety>
       expectedSize: meta.expectedSize > 0 ? meta.expectedSize : undefined,
       sha256: meta.sha256,
       validateUrl: downloadUrlPolicyByName(meta.urlPolicy),
+      explicitSession: restoredSession,
       settleJob,
       completion,
       lastProgress: progress,
@@ -2549,6 +2561,7 @@ async function doInitializeModelDownloads(): Promise<ModelDownloadStartupSafety>
       savePath: finalPath,
       sha256: meta.sha256,
       validateUrl: downloadUrlPolicyByName(meta.urlPolicy),
+      session: restoredSession,
       destinationBaseDir: deriveDestinationBaseDir(finalPath, meta.directory)
     })
     reportProgress(progress)

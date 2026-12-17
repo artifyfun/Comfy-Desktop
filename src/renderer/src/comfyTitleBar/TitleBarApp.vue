@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import './titleBar.css'
 import { ref, computed, nextTick, onMounted, onUnmounted, useTemplateRef, watch } from 'vue'
 import { I18nT, useI18n } from 'vue-i18n'
 import {
@@ -16,26 +17,15 @@ import { useTitleBarIdentity } from './useTitleBarIdentity'
 import { useTitleBarHoverGate } from './useTitleBarHoverGate'
 import { useBetaActivationNotice } from './useBetaActivationNotice'
 import { useRunningApps } from './useRunningApps'
-import type { TitleBarApps } from '../types/ipc'
-import { useAppLocale, windowApiLocaleSource } from '../lib/useAppLocale'
-import { visibleSurfaceOf } from '@comfyorg/desktop-host-contract/src/shared/visibleSurface'
-import ComfyCLogo from '../components/icons/ComfyCLogo.vue'
-import artifyLogoUrl from '../assets/artify-logo.png'
+import type { TitleBarApps } from '@renderer/types/ipc'
+import { useAppLocale, windowApiLocaleSource } from '@renderer/lib/useAppLocale'
+import ComfyCLogo from '@renderer/components/icons/ComfyCLogo.vue'
 
 const { t } = useI18n()
 const { syncLocale } = useAppLocale(windowApiLocaleSource())
 
 type ComfyPanelKey =
-  | 'comfy'
-  | 'performance-test'
-  | 'benchmarks'
-  /** Single-window mode: the panel body hosts the A UI / install picker.
-   *  Pushed by main on C→A surface flips and used by the A/C switch to
-   *  re-wake the warm A panel after an A→C flip. */
-  | 'chooser'
-  | 'new-install'
-  | 'track'
-  | 'load-snapshot'
+  'comfy' | 'performance-test' | 'benchmarks' | 'new-install' | 'track' | 'load-snapshot'
 
 type CoachmarkKind = 'beta-notice'
 
@@ -63,10 +53,6 @@ interface Bridge {
   isMac: () => boolean
   isLinux: () => boolean
   setPanel: (panel: ComfyPanelKey) => void
-  /** Title-bar A/C switch, C→A direction — see ComfyTitleBarBridge. */
-  setSurface: (surface: 'artify' | 'chooser') => void
-  /** Cold-boot surface seed from the `surface` query param. */
-  getSurface: () => 'artify' | 'chooser'
   openNewWindow: () => void
   openFileMenu: (anchor: MenuAnchor) => void
   dismissFileMenu: () => void
@@ -89,8 +75,6 @@ interface Bridge {
   onCoachmarkSettled: (cb: (payload: { kind: CoachmarkKind }) => void) => () => void
   onCoachmarkDisplaced: (cb: (payload: { kind: CoachmarkKind }) => void) => () => void
   onPanelChanged: (cb: (panel: ComfyPanelKey) => void) => () => void
-  onBodyModeChanged: (cb: (mode: string) => void) => () => void
-  onSurfaceChanged: (cb: (surface: 'artify' | 'chooser') => void) => () => void
   onTitleChanged: (cb: (title: string) => void) => () => void
   onSourceCategoryChanged: (cb: (category: string | null) => void) => () => void
   onZoomChanged: (cb: (level: number) => void) => () => void
@@ -133,65 +117,20 @@ const titleMenuButtonClass =
   '[-webkit-app-region:no-drag] inline-flex items-center gap-0 rounded-[4px] border border-solid border-transparent bg-transparent px-1.5 py-1 [font:inherit] text-[var(--titlebar-icon)] opacity-85 cursor-pointer transition-[background-color,opacity,border-color] duration-[120ms] ease-[ease] [.title-bar:not(.is-light)_&]:rounded-control [.title-bar.is-hover-active_&]:hover:opacity-100 [.title-bar.is-hover-active_&]:hover:bg-[rgba(255,255,255,0.08)] [.title-bar.is-hover-active_&]:hover:border-[rgba(255,255,255,0.18)] [.title-bar.is-light.is-hover-active_&]:hover:bg-[rgba(0,0,0,0.06)] [.title-bar.is-light.is-hover-active_&]:hover:border-[rgba(0,0,0,0.18)] [.title-bar.is-hover-active:not(.is-light)_&]:hover:bg-secondary [.title-bar.is-hover-active:not(.is-light)_&]:hover:border-transparent'
 
 const titleInstallPillClass = [
-  '[-webkit-app-region:no-drag] inline-flex h-7 items-center gap-2 [inline-size:fit-content] [min-inline-size:200px] [max-inline-size:clamp(200px,22cqi,360px)] rounded-[999px] border border-solid border-transparent bg-[var(--chooser-surface-bg)] py-[5px] pr-2.5 pl-3 [font-family:inherit] text-[12px] leading-[inherit] font-normal text-neutral-100 cursor-default transition-[background-color,border-color,color] duration-[120ms] ease-[ease]',
+  '[-webkit-app-region:no-drag] inline-flex h-7 items-center gap-2 [inline-size:fit-content] [min-inline-size:200px] [max-inline-size:clamp(200px,22cqi,360px)] rounded-[999px] border border-solid border-transparent bg-[var(--chooser-surface-bg)] py-[5px] pr-2.5 pl-3 [font-family:inherit] text-xs leading-[inherit] font-normal text-neutral-100 cursor-default transition-[background-color,border-color,color] duration-[120ms] ease-[ease]',
   '[.title-bar.is-light_&]:bg-[rgba(0,0,0,0.04)] [.title-bar.is-light_&]:text-neutral-700',
   '[.title-bar:not(.is-light)_&]:border-border [.title-bar:not(.is-light)_&]:bg-[oklch(1_0_0/0.04)] [.title-bar:not(.is-light)_&]:text-text-muted'
 ].join(' ')
 
 const titleHomeButtonClass =
-  '[-webkit-app-region:no-drag] inline-flex size-7 shrink-0 items-center justify-center rounded-control border border-solid border-transparent bg-transparent p-0 [font-family:inherit] text-[13px] leading-5 font-normal text-[var(--titlebar-icon)] opacity-85 cursor-pointer transition-[background-color,opacity] duration-[120ms] ease-[ease] [.title-bar.is-hover-active_&]:hover:opacity-100 [.title-bar.is-hover-active_&]:hover:bg-secondary [.title-bar.is-light.is-hover-active_&]:hover:bg-[rgba(0,0,0,0.06)] focus-visible:outline-2 focus-visible:[outline-style:solid] focus-visible:outline-[var(--focus-ring)] focus-visible:outline-offset-1'
+  '[-webkit-app-region:no-drag] inline-flex size-7 shrink-0 items-center justify-center rounded-control border border-solid border-transparent bg-transparent p-0 [font-family:inherit] text-sm leading-5 font-normal text-[var(--titlebar-icon)] opacity-85 cursor-pointer transition-[background-color,opacity] duration-[120ms] ease-[ease] [.title-bar.is-hover-active_&]:hover:opacity-100 [.title-bar.is-hover-active_&]:hover:bg-secondary [.title-bar.is-light.is-hover-active_&]:hover:bg-[rgba(0,0,0,0.06)] focus-visible:outline-2 focus-visible:[outline-style:solid] focus-visible:outline-[var(--focus-ring)] focus-visible:outline-offset-1'
 
 const titleDownloadsBadgeClass =
-  'pointer-events-none absolute -top-1 -right-1 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-[999px] bg-[var(--action,#60a5fa)] px-1 py-0 text-[9px] leading-none font-bold text-white tabular-nums [box-shadow:0_0_0_2px_var(--titlebar-bg-active,var(--titlebar-bg,var(--neutral-900)))] [.title-bar:not(.is-light)_&:not(.is-unseen,.is-error)]:text-background [.title-bar.is-light_&:not(.is-unseen,.is-error)]:bg-[var(--titlebar-icon)] [.title-bar.is-light_&:not(.is-unseen,.is-error)]:text-[var(--titlebar-bg-active)] [&.is-unseen]:bg-[#22c55e] [&.is-error]:bg-[var(--danger)] [.title-downloads-tray.has-active_&]:animate-[title-downloads-pulse_1.6s_ease-in-out_infinite] [.title-downloads-tray.is-flashing_&]:[animation:title-downloads-flash_0.55s_cubic-bezier(0.2,0.9,0.3,1.4)_1,title-downloads-pulse_1.6s_ease-in-out_infinite_0.6s]'
+  'pointer-events-none absolute -top-1 -right-1 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-[999px] bg-[var(--action,#60a5fa)] px-1 py-0 text-3xs leading-none font-bold text-white tabular-nums [box-shadow:0_0_0_2px_var(--titlebar-bg-active,var(--titlebar-bg,var(--neutral-900)))] [.title-bar:not(.is-light)_&:not(.is-unseen,.is-error)]:text-background [.title-bar.is-light_&:not(.is-unseen,.is-error)]:bg-[var(--titlebar-icon)] [.title-bar.is-light_&:not(.is-unseen,.is-error)]:text-[var(--titlebar-bg-active)] [&.is-unseen]:bg-[#22c55e] [&.is-error]:bg-[var(--danger)] [.title-downloads-tray.has-active_&]:animate-[title-downloads-pulse_1.6s_ease-in-out_infinite] [.title-downloads-tray.is-flashing_&]:[animation:title-downloads-flash_0.55s_cubic-bezier(0.2,0.9,0.3,1.4)_1,title-downloads-pulse_1.6s_ease-in-out_infinite_0.6s]'
 
 const isMac = ref(bridge?.isMac() ?? false)
 const isLinux = ref(bridge?.isLinux() ?? false)
 const activePanel = ref<ComfyPanelKey>('comfy')
-/**
- * PanelView surface — `'artify'` when the panel body hosts the Artify
- * A UI, `'chooser'` when it hosts the native panel app. Seeded from the
- * URL `surface` query param (cold boot) and kept live via
- * `onSurfaceChanged` pushes from main (float-button flips,
- * attach/detach, and this switch's own C→A handler). Drives the A/C
- * segmented switch next to the center pill.
- */
-const surface = ref<'artify' | 'chooser'>(bridge?.getSurface() ?? 'chooser')
-/**
- * 可见表面：A 段高亮要求 A UI 面板真正是当前面板体。A→C 切换后主进程
- * 故意保留 panelSurface='artify'（A UI 暖面板继续驻留 panelView，仅隐藏），
- * 所以裸 surface 标志在 C 画布可见时仍是 'artify'——直接拿它驱动高亮会
- * 倒挂。可见性公式 = src/shared/visibleSurface.ts 单源。
- */
-const artifyVisible = computed(
-  () =>
-    visibleSurfaceOf({ panelSurface: surface.value, activePanel: activePanel.value }) === 'artify'
-)
-/** Body mode pushed by main: 'comfy' = live ComfyUI canvas fills the body.
- *  Anything else (chooser / comfy-lifecycle) means the canvas isn't up and
- *  the A segment of the A/C switch must stay disabled. */
-const bodyMode = ref<string>('chooser')
-/** A segment may only be clicked once the ComfyUI canvas is live; when the
- *  A UI is already showing the segment is (visibly) the active side. */
-const canSwitchToArtify = computed(() => artifyVisible.value || bodyMode.value === 'comfy')
-/** A→C: flip the body to the ComfyUI view. */
-const switchToComfy = (): void => {
-  if (!artifyVisible.value) return
-  bridge?.setPanel('comfy')
-}
-/** C→A: request the Artify surface. Two sub-cases:
- *  - panelSurface 已是 'artify'（A→C 后暖面板驻留）：setPanel('chooser')
- *    把活动面板从 comfy 画布切回 A UI 面板体，不触发任何重载；
- *  - surface 仍是 'chooser'（从未进过 A）：走 setSurface 让主进程做
- *    单窗口 surface 翻转。两条路都会经 panel-changed 推送回流高亮。 */
-const switchToArtify = (): void => {
-  if (artifyVisible.value) return
-  if (!canSwitchToArtify.value) return
-  if (surface.value === 'artify') {
-    bridge?.setPanel('chooser')
-    return
-  }
-  bridge?.setSurface('artify')
-}
 const installationId = ref(bridge?.getInstallationId() ?? '')
 const isInstallLess = ref((bridge?.getInstallationId() ?? '') === '')
 
@@ -355,8 +294,6 @@ watch(downloadsStartedAt, (next) => {
 })
 
 let unsubPanel: (() => void) | undefined
-let unsubBodyMode: (() => void) | undefined
-let unsubSurface: (() => void) | undefined
 let unsubInstallationId: (() => void) | undefined
 let unsubZoom: (() => void) | undefined
 let unsubCoachmarkDismissed: (() => void) | undefined
@@ -373,15 +310,6 @@ onMounted(() => {
   if (!bridge) return
   unsubPanel = bridge.onPanelChanged((panel) => {
     activePanel.value = panel
-  })
-  // Body mode ('comfy' = live canvas) gates the A-segment of the A/C
-  // switch. Start conservative ('chooser' → A disabled) until main's
-  // authoritative push lands on title-bar-ready.
-  unsubBodyMode = bridge.onBodyModeChanged((mode) => {
-    bodyMode.value = mode
-  })
-  unsubSurface = bridge.onSurfaceChanged((s) => {
-    surface.value = s
   })
   unsubZoom = bridge.onZoomChanged((level) => {
     zoomLevel.value = level
@@ -435,8 +363,6 @@ watch(
 onUnmounted(() => {
   unmounted = true
   unsubPanel?.()
-  unsubBodyMode?.()
-  unsubSurface?.()
   unsubInstallationId?.()
   unsubZoom?.()
   unsubCoachmarkDismissed?.()
@@ -455,7 +381,7 @@ onUnmounted(() => {
 
 <template>
   <header
-    class="title-bar relative box-border grid h-screen w-screen grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-solid border-current border-b-[var(--border)] bg-[var(--titlebar-bg-active,var(--titlebar-bg))] px-3 py-0 font-sans text-[12px] leading-none font-normal text-text-muted select-none [-webkit-app-region:drag] [container:title-bar_/_inline-size] [&.is-mac]:pl-[78px] [&.is-mac.is-fullscreen]:pl-3 [&:not(.is-mac,.is-linux)]:pr-[140px] [&.is-linux]:[--title-controls-left:env(titlebar-area-x,0px)] [&.is-linux]:[--title-controls-right:calc(100vw_-_env(titlebar-area-x,0px)_-_env(titlebar-area-width,100vw))] [&.is-linux]:pl-[calc(var(--title-controls-left)_+_12px)] [&.is-linux]:pr-[calc(var(--title-controls-right)_+_12px)] [&:not(.is-light)]:border-b-border [&.is-light]:border-b-[color-mix(in_srgb,var(--titlebar-icon)_16%,transparent)]"
+    class="title-bar relative box-border grid h-screen w-screen grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-solid border-current border-b-[var(--border)] bg-[var(--titlebar-bg-active,var(--titlebar-bg))] px-3 py-0 font-sans text-xs leading-none font-normal text-text-muted select-none [-webkit-app-region:drag] [container:title-bar_/_inline-size] [&.is-mac]:pl-[78px] [&.is-mac.is-fullscreen]:pl-3 [&:not(.is-mac,.is-linux)]:pr-[140px] [&.is-linux]:[--title-controls-left:env(titlebar-area-x,0px)] [&.is-linux]:[--title-controls-right:calc(100vw_-_env(titlebar-area-x,0px)_-_env(titlebar-area-width,100vw))] [&.is-linux]:pl-[calc(var(--title-controls-left)_+_12px)] [&.is-linux]:pr-[calc(var(--title-controls-right)_+_12px)] [&:not(.is-light)]:border-b-border [&.is-light]:border-b-[color-mix(in_srgb,var(--titlebar-icon)_16%,transparent)]"
     :class="{
       'is-mac': isMac,
       'is-linux': isLinux,
@@ -484,7 +410,7 @@ onUnmounted(() => {
       </button>
       <div
         v-if="showHomeButton && hasReceivedTitle"
-        class="pointer-events-none flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-[var(--titlebar-icon)] opacity-60"
+        class="pointer-events-none flex min-w-0 items-center gap-1.5 text-sm leading-5 text-[var(--titlebar-icon)] opacity-60"
         data-testid="title-build-name"
       >
         <span
@@ -529,70 +455,14 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="title-center">
-      <!-- A/C surface switch (segmented). Native title-bar replacement for
-           the page-embedded float buttons: left segment flips the panel body
-           to the Artify A UI, right segment to the ComfyUI view. Hidden on
-           first-use lockdown (chrome is locked down during bootstrap) and on
-           install-less hosts (the chooser/Home window is a navigation page,
-           not a ComfyUI instance — neither side of the switch can do anything
-           there, so showing it is a dead control).
-           Active side = azure fill + white text; inactive = muted fill on a
-           transparent tray, matching the title bar's token language. -->
-      <div
-        v-if="!isFirstUseLockdown && !isInstallLess"
-        class="mr-2.5 inline-flex items-center gap-0.5 rounded-lg border border-solid border-[rgba(255,255,255,0.14)] p-0.5 [-webkit-app-region:no-drag] [.title-bar.is-light_&]:border-[rgba(0,0,0,0.14)]"
-        role="tablist"
-        aria-label="Artify / ComfyUI"
-      >
-        <button
-          type="button"
-          class="inline-flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-md border-0 px-2 font-[inherit] text-[var(--titlebar-icon,rgba(255,255,255,0.55))] transition-[background-color,color] duration-150 ease-[ease]"
-          :class="
-            artifyVisible
-              ? 'bg-[#0b8ce9] text-white'
-              : canSwitchToArtify
-                ? 'bg-[rgba(255,255,255,0.06)] hover:bg-[rgba(255,255,255,0.12)] hover:text-[var(--titlebar-icon,#fff)] [.title-bar.is-light_&]:bg-[rgba(0,0,0,0.05)] [.title-bar.is-light_&]:hover:bg-[rgba(0,0,0,0.1)]'
-                : 'cursor-not-allowed opacity-30'
-          "
-          role="tab"
-          :aria-selected="artifyVisible"
-          :disabled="!canSwitchToArtify"
-          v-bind="tooltipAttrs('Artify 工坊')"
-          @click="switchToArtify"
-        >
-          <img :src="artifyLogoUrl" class="block size-3.5 shrink-0" alt="" aria-hidden="true" />
-          <span class="text-[11px] font-semibold leading-none whitespace-nowrap">{{
-            t('titleBar.surfaceArtify')
-          }}</span>
-        </button>
-        <button
-          type="button"
-          class="inline-flex h-[22px] cursor-pointer items-center justify-center gap-1 rounded-md border-0 px-2 font-[inherit] text-[var(--titlebar-icon,rgba(255,255,255,0.55))] transition-[background-color,color] duration-150 ease-[ease]"
-          :class="
-            !artifyVisible
-              ? 'bg-[#0b8ce9] text-white'
-              : 'bg-[rgba(255,255,255,0.06)] hover:bg-[rgba(255,255,255,0.12)] hover:text-[var(--titlebar-icon,#fff)] [.title-bar.is-light_&]:bg-[rgba(0,0,0,0.05)] [.title-bar.is-light_&]:hover:bg-[rgba(0,0,0,0.1)]'
-          "
-          role="tab"
-          :aria-selected="!artifyVisible"
-          v-bind="tooltipAttrs('ComfyUI')"
-          @click="switchToComfy"
-        >
-          <ComfyCLogo :size="14" class="shrink-0" aria-hidden="true" />
-          <span class="text-[11px] font-semibold leading-none whitespace-nowrap">{{
-            t('titleBar.surfaceComfy')
-          }}</span>
-        </button>
-      </div>
-    </div>
+    <div class="title-center"></div>
 
     <div class="title-trailing flex items-center gap-2 [justify-self:end]">
       <Transition name="title-zoom-fade">
         <button
           v-if="showZoomReset"
           type="button"
-          class="title-zoom-reset [&:is(.title-zoom-fade-enter-active,.title-zoom-fade-leave-active)]:transition-[opacity,transform] [&:is(.title-zoom-fade-enter-active,.title-zoom-fade-leave-active)]:duration-[160ms] [&:is(.title-zoom-fade-enter-active,.title-zoom-fade-leave-active)]:ease-[ease] [&:is(.title-zoom-fade-enter-from,.title-zoom-fade-leave-to)]:opacity-0 [&:is(.title-zoom-fade-enter-from,.title-zoom-fade-leave-to)]:[transform:scale(0.9)] [-webkit-app-region:no-drag] inline-flex shrink-0 items-center gap-1 rounded-[999px] border border-solid border-transparent bg-transparent px-2 py-[3px] [font-family:inherit] text-[11px] leading-[14px] font-normal text-[var(--titlebar-icon)] opacity-85 tabular-nums cursor-pointer transition-[background-color,opacity,border-color,color] duration-[120ms] ease-[ease] [.title-bar.is-hover-active_&]:hover:opacity-100 [.title-bar.is-hover-active_&]:hover:bg-[rgba(255,255,255,0.08)] [.title-bar.is-hover-active_&]:hover:border-[rgba(255,255,255,0.18)] [.title-bar.is-light.is-hover-active_&]:hover:bg-[rgba(0,0,0,0.06)] [.title-bar.is-light.is-hover-active_&]:hover:border-[rgba(0,0,0,0.18)] [.title-bar.is-hover-active:not(.is-light)_&]:hover:bg-secondary [.title-bar.is-hover-active:not(.is-light)_&]:hover:border-transparent focus-visible:outline-2 focus-visible:[outline-style:solid] focus-visible:outline-[var(--focus-ring)] focus-visible:outline-offset-1"
+          class="title-zoom-reset [&:is(.title-zoom-fade-enter-active,.title-zoom-fade-leave-active)]:transition-[opacity,transform] [&:is(.title-zoom-fade-enter-active,.title-zoom-fade-leave-active)]:duration-[160ms] [&:is(.title-zoom-fade-enter-active,.title-zoom-fade-leave-active)]:ease-[ease] [&:is(.title-zoom-fade-enter-from,.title-zoom-fade-leave-to)]:opacity-0 [&:is(.title-zoom-fade-enter-from,.title-zoom-fade-leave-to)]:[transform:scale(0.9)] [-webkit-app-region:no-drag] inline-flex shrink-0 items-center gap-1 rounded-[999px] border border-solid border-transparent bg-transparent px-2 py-[3px] [font-family:inherit] text-xs leading-3.5 font-normal text-[var(--titlebar-icon)] opacity-85 tabular-nums cursor-pointer transition-[background-color,opacity,border-color,color] duration-[120ms] ease-[ease] [.title-bar.is-hover-active_&]:hover:opacity-100 [.title-bar.is-hover-active_&]:hover:bg-[rgba(255,255,255,0.08)] [.title-bar.is-hover-active_&]:hover:border-[rgba(255,255,255,0.18)] [.title-bar.is-light.is-hover-active_&]:hover:bg-[rgba(0,0,0,0.06)] [.title-bar.is-light.is-hover-active_&]:hover:border-[rgba(0,0,0,0.18)] [.title-bar.is-hover-active:not(.is-light)_&]:hover:bg-secondary [.title-bar.is-hover-active:not(.is-light)_&]:hover:border-transparent focus-visible:outline-2 focus-visible:[outline-style:solid] focus-visible:outline-[var(--focus-ring)] focus-visible:outline-offset-1"
           v-bind="tooltipAttrs(t('titleBar.resetZoomTooltip'))"
           @click="handleResetZoom"
         >
@@ -614,7 +484,7 @@ onUnmounted(() => {
         v-if="hasApps"
         ref="runningBtn"
         type="button"
-        class="title-running-apps inline-flex max-w-[260px] items-center gap-1.5 text-[12px] leading-4"
+        class="title-running-apps inline-flex max-w-[260px] items-center gap-1.5 text-xs leading-4"
         :class="titleMenuButtonClass"
         data-testid="title-running-apps"
         v-bind="tooltipAttrs(runningTooltip)"

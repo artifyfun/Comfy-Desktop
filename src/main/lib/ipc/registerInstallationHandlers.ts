@@ -49,6 +49,7 @@ import { recordIpcInvocation } from '../e2eOverrides'
 import { DEFAULT_INSTALL_NAME } from '@comfyorg/desktop-host-contract/src/shared/defaultInstallName'
 import {
   isInstallationVisibleToRenderer,
+  hasRunningInstall,
   markInstallRunning,
   markInstallSettled
 } from './installationVisibility'
@@ -277,6 +278,8 @@ export function registerInstallationHandlers(): void {
   ipcMain.handle('install-instance', (event, installationId: string, express?: boolean) =>
     whileInstallRuns(installationId, () => installInstance(event, installationId, { express }))
   )
+
+  ipcMain.handle('is-install-running', () => hasRunningInstall())
 
   ipcMain.handle('get-install-failure', async (_event, installationId: string) => {
     const inst = await installations.get(installationId)
@@ -666,7 +669,7 @@ export function registerInstallationHandlers(): void {
       },
       record: (id) => installations.get(id),
       launchCommand: (inst) => sourceMap[inst.sourceId]?.getLaunchCommand(inst) ?? null
-    })
+    }).finally(() => recordIpcInvocation('get-core-beta-args:answered', installationId))
   })
 
   ipcMain.handle(

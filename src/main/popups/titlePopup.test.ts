@@ -110,8 +110,6 @@ function makeEntry(
     previewInstallationId: null,
     coldStartPendingReveal: false,
     _installCleanup: null,
-    panelSurface: 'chooser',
-    surfaceBeforeOverlay: null,
     detachInstall: () => {}
   }
 }
@@ -441,14 +439,14 @@ describe('activateTitlePopupMenuItem', () => {
     expect(bindings.startHomeTour).toHaveBeenCalledExactlyOnceWith(host.windowKey)
   })
 
-  it('routes Reset Zoom through resetComfyZoom with the host installation id', () => {
+  it('routes Reset Zoom through resetComfyZoom with the window it was picked in', () => {
     const host = makeEntry({ installationId: 'inst-1', zoomLevel: 3 })
     comfyWindows.set(host.windowKey, host)
     const bindings = { resetComfyZoom: vi.fn() } as unknown as TitlePopupHostBindings
 
     activateTitlePopupMenuItem(makePopupEntry(host.windowKey), 'reset-zoom', bindings)
 
-    expect(bindings.resetComfyZoom).toHaveBeenCalledExactlyOnceWith('inst-1')
+    expect(bindings.resetComfyZoom).toHaveBeenCalledExactlyOnceWith(host)
   })
 
   it('opens a running app picked from the title bar menu in the panel of its window', () => {
@@ -877,6 +875,26 @@ describe('title popup renderer readiness', () => {
 
   afterAll(() => {
     _test_deleteTitlePopupEntry(404)
+  })
+
+  it('reads current telemetry consent when Settings reloads', () => {
+    vi.spyOn(settings, 'telemetryConsent').mockReturnValue(false)
+    vi.spyOn(settings, 'resolveBetaFeaturesEnabled').mockReturnValue(false)
+    const send = vi.fn()
+    const config = {
+      kind: 'global-settings',
+      snapshot: { telemetryGranted: true, initialTab: 'storage', highlightFieldId: null }
+    }
+    _test_setTitlePopupEntry(404, {
+      view: { rendererReady: true, popup: { webContents: { isDestroyed: () => false, send } } },
+      pendingConfig: null,
+      lastConfigJson: JSON.stringify(config)
+    } as unknown as TitlePopupEntry)
+    ready({ sender: { id: 404 } } as Electron.IpcMainEvent)
+    expect(send.mock.calls[0]?.[1].snapshot).toMatchObject({
+      telemetryGranted: false,
+      initialTab: 'storage'
+    })
   })
 
   it('replays the last config when the cached popup renderer reloads', () => {

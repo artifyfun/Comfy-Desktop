@@ -8,24 +8,12 @@ import {
   crashReporter,
   nativeTheme,
   powerMonitor,
-  shell,
-  session,
   BrowserWindow
 } from 'electron'
 import type { MessageBoxOptions, Tray, WebContentsView } from 'electron'
 import path from 'path'
 import fs from 'fs'
-import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import { normaliseFirstUseMode } from '@comfyorg/desktop-host-contract/src/shared/firstUseMode'
-
-// 开发调试：ARTIFY_DEV_DEBUG_PORT=9222 pnpm dev → 开 CDP 供浏览器自动化验收
-// （只在显式设置时生效，不影响正常 dev/打包）
-if (process.env.ARTIFY_DEV_DEBUG_PORT) {
-  app.commandLine.appendSwitch(
-    'remote-debugging-port',
-    String(parseInt(process.env.ARTIFY_DEV_DEBUG_PORT, 10) || 9222)
-  )
-}
 import { isShownDashboardPage } from '@comfyorg/desktop-host-contract/src/shared/dashboardPages'
 import { execFile } from 'child_process'
 import type { ChildProcess } from 'child_process'
@@ -33,6 +21,7 @@ import todesktop from '@todesktop/runtime'
 import * as ipc from './lib/ipc'
 import { getAppVersion } from './lib/ipc'
 import { recordHomeTourAudience } from './lib/homeTourAudience'
+import { prepareRestartFromPicker } from './lib/ipc/pickerRestart'
 import { requestHomeTourReplay } from './lib/ipc/registerHomeTourHandlers'
 import type { ExitCallbackInfo } from './lib/ipc'
 import { closeAllPopouts } from './lib/popoutWindows'
@@ -41,6 +30,15 @@ import * as updater from './lib/updater'
 import * as settings from './settings'
 import { installAppMenu } from './menu'
 import * as i18n from './lib/i18n'
+import {
+  appUpdateReadyMessage,
+  appUpdateReadyTitle,
+  appUpdateVersionLabel,
+  installsWillStop,
+  localBuildsWillStop
+} from './lib/appUpdateReadyCopy'
+import { hasRunningInstall } from './lib/ipc/installationVisibility'
+import { installationIdOf } from '@comfyorg/desktop-host-contract/src/shared/performanceTestSession'
 import { migrateXdgPaths, persistWinDataRootChoice } from './lib/paths'
 import { relaunchIntoUninstallCleanup } from './lib/uninstallCleanup'
 import { flushWindowStateSync, saveWindowBounds } from './lib/windowState'
@@ -49,6 +47,7 @@ import { registerProcessErrorHandlers } from './lib/processErrorHandlers'
 import { registerOutputFilesScheme, registerOutputFolderHandlers } from './lib/outputFolders'
 import { initAppLog, flushOperationOutput } from './lib/appLog'
 import { pruneCrashDumps } from './lib/crashDumps'
+import { beginRun, endRunCleanly, previousRunEvents, resumeRun } from './lib/runMarker'
 import { createStartupReentryGate } from './lib/startupReentryGate'
 import { registerTitleTooltipIpc } from './popups/titleTooltip'
 import { registerTitleCoachmarkIpc } from './popups/titleCoachmark'
@@ -58,6 +57,7 @@ import {
   triggerPickerSnapshotBroadcast,
   type InstancePickerInstall
 } from './popups/titlePopup'
+import { initializeShellPreview } from './shellPreview/source'
 import { registerPickerSettingsIpc } from './popups/pickerSettingsHandlers'
 import { waitForPort, COMFY_BOOT_TIMEOUT_MS } from './lib/process'
 import {
@@ -114,6 +114,8 @@ import {
   stopRunning,
   resolveTheme,
   MSG_CANCELLED,
+  BUILD_STOPPED,
+  sessionLifecycleEvents,
   type PickerOperationStatus
 } from './lib/ipc/shared'
 import { enrichInstallationsForRenderer } from './lib/ipc/registerInstallationHandlers'
@@ -138,12 +140,6 @@ import { recoverPendingIdentityRotation } from './lib/pendingIdentityMerge'
 import { initExperiments } from './lib/experiments'
 import { initCloudFreeRuns } from './lib/cloudFreeRuns'
 import { initCoreBetaFlags, refreshCoreBetaFlags } from './lib/coreBetaCampaignFlags'
-import { DesktopConfig } from './artifylab/store/desktopConfig'
-import { registerArtifyHandlers } from './artifylab/handlers'
-import { startServer } from './artifylab/server'
-import { setArtifyPanelMode, setArtifyPanelPort } from './artifylab/panelMode'
-import { setArtifyLabFocusHandler, setComfyUIFocusHandler } from './artifylab'
-import { initEmbeddedSessionFlag } from './lib/embeddedSessionFlag'
 import { runningAppCount, runningApps } from './apps/appPageView'
 import { appsQuitPrompt, QUIT_BUTTON } from './apps/appsQuitPrompt'
 import { releaseWindowWorkspaceClaim } from './apps/workspaceClaims'
@@ -162,7 +158,7 @@ import { runningPortOf } from './apps/localBuild'
 import { startWithDesktopAndOpen } from './apps/autoStartOpen'
 import { opensInDesktopWindow, stopBuildsRunningForAppsOnly } from './apps/localComfy'
 import { initWorkspaceMintSwitchFlag } from './lib/workspaceMintSwitchFlag'
-import { flushVault } from './cloud/tokenStore'
+import { initManagedBuildsFlag } from './lib/managedBuildsFlag'
 import { getCloudSession } from './devplatform/session'
 import { initStaffFlagTargeting } from './lib/staffFlagTargeting'
 import { initUserTier } from './lib/userTier'
@@ -189,8 +185,7 @@ import {
   raiseAllHostWindows,
   routeBuildOpen,
   setHostFactories,
-  shouldConfirmKillForEntry,
-  visibleSurface
+  shouldConfirmKillForEntry
 } from './host/registry'
 import type { BuildOpenRoute, ComfyWindowEntry } from './host/registry'
 import {
@@ -200,14 +195,16 @@ import {
   openChooserHostWindow,
   quitsOnceEveryWindowClosed,
   rebuildComfyViewIfNeeded,
+  CLOUD_DEPLOYMENT_BOUNDS_KEY,
   setHostWindowFactories
 } from './host/createHostWindow'
 import { attachInstall, setAttachFactories, type ZoomResetSource } from './host/attach'
 import { navigatorFor } from './host/buildNavigator'
+import { forgetPagesOfStoppedBuilds, forgetStoppedBuildPage } from './host/stoppedBuildPage'
 import { resetCanvasRendered } from './lib/canvasEntry'
 import { IN_PLACE_RELAUNCH, REQUIRES_STOPPED } from '@comfyorg/desktop-host-contract/src/types/ipc'
 import type { CloseComfyWindowOptions } from '@comfyorg/desktop-host-contract/src/types/ipc'
-import { dispatchSessionAction, handleLaunch } from './lib/ipc/sessionActions'
+import { _getActiveOperations, dispatchSessionAction, handleLaunch } from './lib/ipc/sessionActions'
 import { applyAttachHostPreview, clearAttachHostPreview } from './host/attachHostPreview'
 import { takePriorSessionUnclean } from './lib/comfyProcessRecord'
 import {
@@ -222,6 +219,10 @@ import {
 } from './host/detach'
 import { closeBuildWindow } from './host/closeBuildWindow'
 import {
+  setCloudDeploymentWindowOpener,
+  type CloudDeploymentWindowRequest
+} from './apps/openInComfy'
+import {
   destroyPanelView,
   ensurePanelView,
   focusActiveBody,
@@ -229,8 +230,7 @@ import {
   refreshComfyTabBody,
   registerPanelViewIpc,
   sendToPanelDeferred,
-  setActivePanel,
-  setPanelSurface
+  setActivePanel
 } from './host/panelView'
 
 export type { ComfyPanelKey } from './host/registry'
@@ -324,7 +324,6 @@ function quitApp(): void {
 
 const STARTUP_INSTALL_QUIT_BACKSTOP_MS = 4_000
 const STOP_STAMP_QUIT_WAIT_MS = 2_000
-const CLOUD_REFRESH_QUIT_WAIT_MS = 8_000
 
 async function openStartupSurface(): Promise<void> {
   const autoStartBuild = await pinAutoStartToALocalBuild().catch((err: unknown) => {
@@ -379,7 +378,7 @@ async function onModelFolderRelaunch({
   const token = ++relaunchTokenCounter
 
   relaunchStates.set(installationId, { originalUrl, theme, navBlocker: blockNav, token })
-  await navigatorFor(entry).showSplash(theme)
+  navigatorFor(entry).keepCurrentPage()
 }
 
 function dropRelaunchState(entry: ComfyWindowEntry, installationId: string): void {
@@ -455,10 +454,13 @@ function onComfyRestarted({
 
 function onStop({ installationId }: { installationId?: string } = {}): void {
   if (installationId) {
+    const entry = getEntryByInstallationId(installationId)
+    if (entry && isInstallHost(entry)) forgetStoppedBuildPage(entry)
     refreshComfyTabBody(installationId)
   } else {
     for (const entry of comfyWindows.values()) {
       if (isInstallHost(entry)) {
+        forgetStoppedBuildPage(entry)
         refreshComfyTabBody(entry.installationId)
       }
     }
@@ -571,12 +573,43 @@ function openInstallWindow(
   comfyUrl: string,
   isLocal: boolean
 ): boolean {
+  return createInstallWindow({ installation, comfyUrl, isLocal }) !== null
+}
+
+function openCloudDeploymentWindow({
+  installation,
+  comfyUrl,
+  deploymentId,
+  partition
+}: CloudDeploymentWindowRequest): ComfyWindowEntry | null {
+  return createInstallWindow({
+    installation,
+    comfyUrl,
+    isLocal: false,
+    cloudDeploymentId: deploymentId,
+    partition
+  })
+}
+
+function createInstallWindow({
+  installation,
+  comfyUrl,
+  isLocal,
+  cloudDeploymentId,
+  partition = expectedPartitionFor(installation)
+}: {
+  installation: InstallationRecord
+  comfyUrl: string
+  isLocal: boolean
+  cloudDeploymentId?: string
+  partition?: string
+}): ComfyWindowEntry | null {
   const installationId = installation.id
   const initialSourceCategory = sourceMap[installation.sourceId]?.category ?? null
 
   const { entry } = createHostWindow({
-    windowTitle: `${installation.name} — Artify v${APP_VERSION}`,
-    boundsKey: installationId,
+    windowTitle: `${installation.name} · Comfy Desktop v${APP_VERSION}`,
+    boundsKey: cloudDeploymentId === undefined ? installationId : CLOUD_DEPLOYMENT_BOUNDS_KEY,
     initialTheme: { bg: COMFY_BG, text: '#dddddd' },
     titleBarOverlay:
       process.platform === 'darwin'
@@ -585,13 +618,8 @@ function openInstallWindow(
     comfyWebPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
-      // comfyPreload requires the shared chunks/*.js — sandboxed preloads
-      // can't require() relative chunks (issue #521), which kills
-      // `window.electronAPI` in the ComfyUI view and silently breaks
-      // comfy_inject.js (server_origin lookup / workflow loading).
-      sandbox: false,
       preload: path.join(__dirname, '../preload/comfyPreload.js'),
-      partition: expectedPartitionFor(installation)
+      partition
     },
     titleBarBackground: TITLEBAR_BG,
     titleBarInstallationIdParam: installationId,
@@ -599,14 +627,19 @@ function openInstallWindow(
     initialSourceCategory
   })
 
-  const attached = attachInstall(entry, { installation, comfyUrl, isLocal })
+  const attached = attachInstall(entry, {
+    installation,
+    comfyUrl,
+    isLocal,
+    cloudDeploymentId
+  })
   if (!attached) {
     entry.window.destroy()
-    return false
+    return null
   }
 
   prewarmAttachedPanel(entry)
-  return true
+  return entry
 }
 
 ipcMain.handle('quit-app', () => quitApp())
@@ -675,16 +708,6 @@ ipcMain.on('comfy-window:click-refresh-instance', (event) => {
   if (!found) return
   const { entry } = found
   if (entry.window.isDestroyed()) return
-  // fix(A 界面刷新不生效): 按钮此前无条件 reload comfyView(C 侧 ComfyUI)——
-  // 用户正看 A 界面时点击"无反应"(A 的 panelView 没动)。按可见表面分流:
-  // artify 激活时 reload panelView(A UI),其余才走原 comfyView reload 路径。
-  if (visibleSurface(entry) === 'artify') {
-    const pv = entry.panelView
-    if (!pv || pv.webContents.isDestroyed()) return
-    pv.webContents.reload()
-    focusActiveBody(entry)
-    return
-  }
   if (entry.installationId === null) return
   navigatorFor(entry).refresh()
   focusActiveBody(entry)
@@ -695,9 +718,8 @@ ipcMain.on('comfy-window:reset-zoom', (event) => {
   if (!found) return
   const { entry } = found
   if (entry.window.isDestroyed()) return
-  const id = entry.installationId
-  if (id === null) return
-  comfyZoomResets.get(id)?.('titlebar')
+  if (entry.installationId === null) return
+  entry.resetZoom?.('titlebar')
   focusActiveBody(entry)
 })
 
@@ -718,11 +740,35 @@ ipcMain.on('comfy-window:click-app-update-pill', (event) => {
     })
     return
   }
+  void openAppUpdateModal(entry, state)
+})
+
+async function launchingSourceCategories(): Promise<(string | undefined)[]> {
+  const installations = await Promise.all(
+    _getLaunchingInstallationIds().map((sessionId) => getInstallation(installationIdOf(sessionId)))
+  )
+  return installations.map((installation) =>
+    installation ? sourceMap[installation.sourceId]?.category : undefined
+  )
+}
+
+async function openAppUpdateModal(
+  entry: ComfyWindowEntry,
+  state: ReturnType<typeof updater.getCurrentUpdateState>
+): Promise<void> {
   const isReady = state.kind === 'ready'
-  const version = state.version ?? i18n.t('appUpdate.fallbackVersion')
-  const title = isReady ? i18n.t('appUpdate.readyTitle') : i18n.t('appUpdate.availableTitle')
+  const version = state.version
+    ? appUpdateVersionLabel(state.version)
+    : i18n.t('appUpdate.fallbackVersion')
+  const stopped = {
+    builds:
+      isReady && localBuildsWillStop(_runningSessions.values(), await launchingSourceCategories()),
+    installs: isReady && installsWillStop(_getActiveOperations(), hasRunningInstall())
+  }
+  if (entry.window.isDestroyed()) return
+  const title = isReady ? appUpdateReadyTitle(state.version) : i18n.t('appUpdate.availableTitle')
   const message = isReady
-    ? i18n.t('appUpdate.readyMessage', { version })
+    ? appUpdateReadyMessage(stopped)
     : i18n.t('appUpdate.availableMessage', { version })
   const confirmLabel = isReady ? i18n.t('appUpdate.restartNow') : i18n.t('appUpdate.download')
   const cancelLabel = i18n.t('appUpdate.later')
@@ -747,7 +793,7 @@ ipcMain.on('comfy-window:click-app-update-pill', (event) => {
       }
     }
   })
-})
+}
 
 ipcMain.on('comfy-window:click-install-update-pill', (event) => {
   const found = findEntryByTitleBarSender(event.sender)
@@ -828,7 +874,8 @@ async function prepareBuildWindowFocus(
   if (entry.installationId) releaseWindowWorkspaceClaim(entry.installationId)
   try {
     return (
-      (await syncCloudWindowWorkspace(entry, { pickerWorkspaceId })) && !entry.window.isDestroyed()
+      (await syncCloudWindowWorkspace(entry, { pickerWorkspaceId, confirmAccount: true })) &&
+      !entry.window.isDestroyed()
     )
   } catch (error) {
     if (entry.window.isDestroyed()) return false
@@ -1052,7 +1099,7 @@ async function explainDevCopyNotRunning(): Promise<void> {
   await dialog.showMessageBox({
     type: 'info',
     buttons: ['OK'],
-    message: brandText('Comfy Desktop is not running from source'),
+    message: 'Comfy Desktop is not running from source',
     detail: `This link opens the development copy in ${app.getAppPath()}. Start it there with pnpm run dev, then open the link again.`
   })
   app.quit()
@@ -1093,15 +1140,19 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
     })
     window.on('session-end', () => {
       setSessionEnding()
+      endRunCleanly()
       updater.suppressInstallOnQuit()
     })
+  })
+
+  app.on('quit', () => {
+    endRunCleanly()
   })
 
   app.whenReady().then(async () => {
     initAppLog()
     registerProcessErrorHandlers()
     nativeTheme.themeSource = 'dark'
-    pruneCrashDumps()
     console.info(
       `App started v${APP_VERSION} pid=${process.pid} platform=${process.platform} crashDumps=${app.getPath('crashDumps')}`
     )
@@ -1136,6 +1187,8 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
 
     migrateXdgPaths()
     persistWinDataRootChoice()
+    const previousRun = beginRun({ appVersion: APP_VERSION })
+    pruneCrashDumps()
 
     const locale = (settings.get('language') as string | undefined) || app.getLocale().split('-')[0]
     i18n.init(locale)
@@ -1168,6 +1221,9 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
     })
     mainTelemetry.setConsentState(initialConsent)
     mainTelemetry.installAppHooks()
+    for (const { event, properties } of previousRunEvents(previousRun, priorSessionUnclean)) {
+      mainTelemetry.stageStartupEvent(event, properties)
+    }
 
     const existingInstallation = hasCompletedFirstLaunch() || hasPersistedDeviceId()
     recordHomeTourAudience(existingInstallation)
@@ -1217,9 +1273,9 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
       betaEnabled: settings.peekBetaFeaturesEnabled()
     }).then(prefetchEnrolledAgents)
 
-    void initEmbeddedSessionFlag({ distinctId: installationId })
-
     void initWorkspaceMintSwitchFlag({ distinctId: installationId })
+
+    void initManagedBuildsFlag({ distinctId: installationId })
 
     getCloudSession().resumeRevocations()
 
@@ -1342,7 +1398,7 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
       setActivePanel,
       triggerOpenFeedback,
       startHomeTour,
-      resetComfyZoom: (installationId) => comfyZoomResets.get(installationId)?.('menu'),
+      resetComfyZoom: (entry) => entry.resetZoom?.('menu'),
       sendToPanelDeferred,
       ensurePanelViewForEntry: (entry) =>
         entry.panelView ?? ensurePanelView(entry.windowKey, entry, computeBodyMode(entry)),
@@ -1680,9 +1736,8 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
           if (!confirmed) return
         }
         try {
-          const cancelled = await ipc.cancelLaunching(installationId)
+          const cancelled = await prepareRestartFromPicker(installationId)
           recordIpcInvocation('picker-restart:cancel-launching', { installationId, cancelled })
-          await ipc.stopRunning(installationId)
         } catch (err) {
           console.error(`Picker restart: stop failed for ${installationId}:`, err)
           return
@@ -1700,6 +1755,7 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
       }
     })
     registerPickerSettingsIpc({ quitForRelaunch: quitApp })
+    initializeShellPreview()
     registerDownloadHandlers()
     registerAssetDownloadHandlers({ findInstallationIdForWindow })
     registerTemplateInputAssetHandlers({
@@ -1707,6 +1763,11 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
       isLocalInstallation: (installation) => sourceMap[installation.sourceId]?.category === 'local'
     })
     cleanupTempDownloads()
+    setCloudDeploymentWindowOpener(openCloudDeploymentWindow)
+    forgetPagesOfStoppedBuilds(sessionLifecycleEvents, BUILD_STOPPED, (installationId) => {
+      const entry = getEntryByInstallationId(installationId)
+      return entry && isInstallHost(entry) ? entry : undefined
+    })
     await ipc.register({
       onLaunch,
       onBuildStarting,
@@ -1728,132 +1789,6 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
       console.warn('Model download startup pass failed at app startup:', err)
     })
     updater.register()
-    // ArtifyLab service bootstrap: load the desktop-config store (artify
-    // handlers read the install `basePath` from it), register the `artify-*`
-    // IPC handlers, and start the express server (AI agent + ComfyUI API
-    // proxy) backing the Artify surfaces. `DesktopConfig.load` returns
-    // `undefined` when the user chose to quit from the config-repair prompt,
-    // in which case we skip the service — the app is about to exit anyway.
-    const desktopConfig = await DesktopConfig.load(shell)
-    if (desktopConfig) {
-      // 单窗口模式：A UI 作为 host 窗口 panelView 的内容（与 ComfyUI
-      // comfyView 同窗口切换）。必须在任何 host 窗口创建前启用——
-      // openStartupSurface 在后面才打开窗口。
-      setArtifyPanelMode(true)
-      registerArtifyHandlers()
-      // ComfyUI 后端对带 `Origin` 头的跨源导航返回 403（CSRF 校验）。
-      // A UI 的 WorkflowModal iframe 从 http://localhost:5000 导航到
-      // ComfyUI（127.0.0.1:8188）时会带上 Origin → 403 空文档。剥掉
-      // 默认 session（panelView / A UI / iframe 所在）对 ComfyUI 请求
-      // 的 Origin/Referer/Sec-Fetch-Site，让 iframe 能加载 ComfyUI 前端
-      // 画布；comfyView 走独立 partition，不受影响。
-      session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-        if (
-          details.url.startsWith('http://127.0.0.1:8188') ||
-          details.url.startsWith('http://localhost:8188') ||
-          // ws 握手同样被 origin_only_middleware 校验（Host vs Origin 不匹配 → 403），
-          // 批量任务（3008 页面）连 ComfyUI ws 必须剥头；http:// 前缀不匹配 ws://。
-          details.url.startsWith('ws://127.0.0.1:8188') ||
-          details.url.startsWith('ws://localhost:8188')
-        ) {
-          const headers: Record<string, string> = {}
-          for (const [k, v] of Object.entries(details.requestHeaders ?? {})) {
-            // 剥离 Origin/Referer/Sec-Fetch-Site：ComfyUI v0.29 的 origin_only_middleware
-            // 对 Sec-Fetch-Site: cross-site 直接 403（不看 Origin），iframe 跨源导航
-            // 携带该头导致空文档；剥离后与直接 curl 等价，返回完整 index.html。
-            if (
-              k.toLowerCase() !== 'origin' &&
-              k.toLowerCase() !== 'referer' &&
-              k.toLowerCase() !== 'sec-fetch-site'
-            ) {
-              headers[k] = v
-            }
-          }
-          callback({ requestHeaders: headers })
-        } else {
-          callback({})
-        }
-      })
-      // 批量任务跨源 POST /prompt：ComfyUI 未启用 --enable-cors-header，
-      // 预检与实际响应都缺 Access-Control-Allow-* 头 → 浏览器抛
-      // "Failed to fetch"。给 8188 的全部响应注入允许头（non-simple
-      // 跨源请求的响应也必须带 ACAO 才通过 CORS 检查；请求侧的 Origin
-      // 已被上方的剥离逻辑去掉，安全边界不变）。
-      session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-        if (
-          details.url.startsWith('http://127.0.0.1:8188') ||
-          details.url.startsWith('http://localhost:8188')
-        ) {
-          const headers = details.responseHeaders ?? {}
-          headers['Access-Control-Allow-Origin'] = ['*']
-          headers['Access-Control-Allow-Methods'] = ['POST, GET, DELETE, PUT, OPTIONS, PATCH']
-          headers['Access-Control-Allow-Headers'] = ['Content-Type, Authorization']
-          callback({ responseHeaders: headers })
-        } else {
-          callback({})
-        }
-      })
-      // A→C 切换（单窗口）：有运行中的 install → 同窗口切到 comfy
-      // 视图；无运行实例 → 面板切到 install 选择器让用户启动/安装。
-      setComfyUIFocusHandler(async () => {
-        for (const installationId of Array.from(_runningSessions.keys())) {
-          const entry = getEntryByInstallationId(installationId)
-          if (entry && !entry.window.isDestroyed()) {
-            // 单窗口闭环：A UI 面板通常还停在启动时的 chooser 窗口
-            // （installationId=null），而 comfyView 在 install 窗口——
-            // 直接 focus install 窗口会让用户看到"另一个窗口弹出来"。
-            // 把 A UI 面板迁到 install 窗口（后续 C→A 在同窗口内切回），
-            // 再关闭承载 A UI 的 chooser 窗口，切换从此只发生在同一窗口。
-            setPanelSurface(entry, 'artify')
-            setActivePanel(entry.windowKey, 'comfy')
-            entry.window.show()
-            entry.window.focus()
-            for (const [, other] of comfyWindows) {
-              if (other !== entry && other.installationId === null && !other.window.isDestroyed()) {
-                other.window.close()
-              }
-            }
-            // 工作流重放：ComfyUI 页面可能早已加载（实例先启动），面板
-            // 切换不会重载页面——comfy_inject.js 的 loadWorkflow 只在
-            // 页面加载时跑过一次（当时 activeAppId 可能还不是本应用）。
-            // 重放 __artifyReloadWorkflow 让画布加载最新 activeAppId 的
-            // 工作流；页面未就绪时 executeJavaScript 会失败，但页面加载
-            // 完成后 loadWorkflow 自身会按当时的 activeAppId 执行一次。
-            if (!entry.comfyView.webContents.isDestroyed()) {
-              entry.comfyView.webContents
-                .executeJavaScript(
-                  'window.__artifyReloadWorkflow && window.__artifyReloadWorkflow()'
-                )
-                .catch(() => {})
-            }
-            return true
-          }
-        }
-        const host = openOrFocusAnyHostWindow()
-        const entry = findEntryByHostWindow(host)
-        if (entry && entry.panelSurface === 'artify') setPanelSurface(entry, 'chooser')
-        return false
-      })
-      // C→A 切换（单窗口）：面板切回 A UI 并显示 host 窗口。
-      setArtifyLabFocusHandler(async () => {
-        const host = openOrFocusAnyHostWindow()
-        const entry = findEntryByHostWindow(host)
-        if (!entry || entry.window.isDestroyed()) return false
-        setPanelSurface(entry, 'artify')
-        setActivePanel(entry.windowKey, 'chooser')
-        entry.window.show()
-        entry.window.focus()
-        return true
-      })
-      await startServer()
-        .then((server) => {
-          const address = server.address()
-          if (address && typeof address !== 'string') setArtifyPanelPort(address.port)
-        })
-        .catch((err) => {
-          console.error('ArtifyLab server failed to start:', err)
-        })
-    }
     updater.onUpdateStateChanged(_broadcastAppUpdateStateToTitleBars)
     downloadEvents.on('tray-state-changed', _broadcastDownloadsToTitleBars)
     const updateSplash = updater.hasPendingStartupUpdate() ? showUpdateInstallSplash() : undefined
@@ -1889,6 +1824,7 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
         if (updateInstallQuitStarted) return
         app.removeListener('before-quit', onUpdateInstallQuit)
         clearQuitReason()
+        resumeRun()
         updater.recordStartupInstallBackstopRecovered()
         void openSurfaceAndDismissSplash().then(() => {
           hostReentryGate.open()
@@ -1978,7 +1914,6 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
     }
     flushLastSessionSync()
     flushWindowStateSync()
-    flushVault()
     flushOperationOutput()
     cleanupTempDownloads()
     stopAgentPrefetches()
@@ -1993,10 +1928,7 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
       hasPendingStopStamps: ipc.hasPendingStopStamps,
       settleStopStamps: ipc.settleStopStamps,
       stopStampWaitMs: STOP_STAMP_QUIT_WAIT_MS,
-      isUpdateInstallQuit,
-      hasCloudRefreshInFlight: () => getCloudSession().hasRefreshInFlight(),
-      settleCloudRefresh: (timeoutMs) => getCloudSession().settleInFlight(timeoutMs),
-      cloudRefreshWaitMs: CLOUD_REFRESH_QUIT_WAIT_MS
+      isUpdateInstallQuit
     })
   )
 
@@ -2005,7 +1937,6 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
   })
   powerMonitor.on('resume', () => {
     void resumeModelDownloadsAfterWake()
-    getCloudSession().refreshAfterResume()
   })
 
   app.on('window-all-closed', () => {

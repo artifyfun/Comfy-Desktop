@@ -1,6 +1,5 @@
 import { ipcMain, shell, dialog, BrowserWindow } from 'electron'
 import type { WebContentsView } from 'electron'
-import { brandText } from '@comfyorg/desktop-host-contract/src/shared/brandMessages'
 import { createWebContentsView } from '../lib/webContentsViewLifetime'
 import {
   OPEN_RUNNING_APP_CHANNEL,
@@ -9,7 +8,6 @@ import {
   RUNNING_APP_ITEM
 } from '@comfyorg/desktop-host-contract/src/types/ipc'
 import type {
-  McpConfigInfo,
   PopupTheme,
   RunningApp,
   TitleBarRunOverview,
@@ -57,6 +55,7 @@ import {
 } from '../lib/ipc/registerSettingsHandlers'
 import { globalSettingsEvents } from '../lib/globalSettingsEvents'
 import { cloudAuthEvents } from '../lib/cloudAuthEvents'
+import { selectShellPreview, shellPreviewStatus } from '../shellPreview/source'
 import { getCachedGithubStarCount, getGithubStarCount } from '../lib/githubStars'
 import {
   comfyWindows,
@@ -571,7 +570,7 @@ export function buildTitlePopupMenuItems(entry: ComfyWindowEntry): TitlePopupMen
     { id: 'exit-window', label: 'Close window', labelKey: 'fileMenu.exitWindow' },
     {
       id: 'close-all-windows',
-      label: brandText('Quit Comfy Desktop'),
+      label: 'Quit Comfy Desktop',
       labelKey: 'fileMenu.exitAllWindows'
     }
   )
@@ -1185,7 +1184,7 @@ export interface TitlePopupHostBindings {
   setActivePanel: (windowKey: number, panel: ComfyPanelKey) => void
   triggerOpenFeedback: (entryId: number, source: 'titlebar' | 'menu') => void
   startHomeTour: (fromWindowKey: number) => void
-  resetComfyZoom: (installationId: string) => void
+  resetComfyZoom: (entry: ComfyWindowEntry) => void
   sendToPanelDeferred: (panelView: WebContentsView, channel: string, payload: unknown) => void
   ensurePanelViewForEntry: (entry: ComfyWindowEntry) => WebContentsView
   getInstancePickerInstalls: () => Promise<InstancePickerInstall[]>
@@ -1444,7 +1443,7 @@ export function activateTitlePopupMenuItem(
     bindings.startHomeTour(entry.parentEntryId)
   } else if (id === 'reset-zoom') {
     if (parentEntry != null && parentEntry.installationId !== null) {
-      bindings.resetComfyZoom(parentEntry.installationId)
+      bindings.resetComfyZoom(parentEntry)
     }
   }
   hideTitlePopup(entry, { releaseFocusToParent })
@@ -1600,28 +1599,6 @@ export function registerTitlePopupIpc(bindings: TitlePopupHostBindings): void {
     return true
   })
 
-  ipcMain.handle('desktop2-open-mcp-setup', (event): boolean => {
-    const parentEntry = findEntryByComfySender(event.sender)
-    if (!parentEntry?.installationId || parentEntry.sourceCategory !== 'local') return false
-    // 'mcp-setup' overlays the live canvas like 'feedback' rather than hiding it.
-    const panelView = bindings.ensurePanelViewForEntry(parentEntry)
-    if (panelView.webContents.isDestroyed()) return false
-    bindings.setActivePanel(parentEntry.windowKey, 'mcp-setup')
-    return true
-  })
-
-  // Artify 内嵌 MCP 的连接信息（mcp-setup 面板展示；同进程直读，不走 HTTP）。
-  // 动态 import：避免顶层 import 把 artifylab 服务层（server 顶层有 express 初始化）
-  // 拽进 popup 模块图/测试环境；CJS 产物下由 rollup 拆 chunk 保证运行时可达。
-  ipcMain.handle('desktop2-get-mcp-config', async (): Promise<McpConfigInfo | null> => {
-    try {
-      const { buildMcpConfigInfo } = await import('../artifylab/mcp/configInfo')
-      return buildMcpConfigInfo()
-    } catch {
-      return null
-    }
-  })
-
   ipcMain.on('comfy-titlepopup:ready', (event) => {
     const entry = titlePopupsByWebContents.get(event.sender.id)
     if (!entry) return
@@ -1631,7 +1608,16 @@ export function registerTitlePopupIpc(bindings: TitlePopupHostBindings): void {
       entry.pendingConfig ??
       (entry.lastConfigJson ? (JSON.parse(entry.lastConfigJson) as TitlePopupConfig) : null)
     if (queuedConfig && !entry.view.popup.webContents.isDestroyed()) {
-      const flushed = queuedConfig
+      const flushed =
+        queuedConfig.kind === POPUP_KIND.globalSettings
+          ? {
+              ...queuedConfig,
+              snapshot: buildGlobalSettingsSnapshot(
+                queuedConfig.snapshot.initialTab,
+                queuedConfig.snapshot.highlightFieldId
+              )
+            }
+          : queuedConfig
       entry.lastConfigJson = JSON.stringify(flushed)
       entry.view.popup.webContents.send('comfy-titlepopup:set-config', flushed)
       entry.pendingConfig = null
@@ -2237,6 +2223,17 @@ export function registerTitlePopupIpc(bindings: TitlePopupHostBindings): void {
       void tryOpenExternalUrl(payload?.url)
     }
   )
+
+  ipcMain.handle('comfy-titlepopup:shell-ui-source', (event) =>
+    isGlobalSettingsSender(event.sender) ? shellPreviewStatus() : null
+  )
+  ipcMain.handle('comfy-titlepopup:set-shell-ui-source', (event, source: unknown) =>
+    isGlobalSettingsSender(event.sender) ? selectShellPreview(source) : 'unavailable'
+  )
+  ipcMain.handle('comfy-titlepopup:runtime-version', (event) => {
+    if (!isGlobalSettingsSender(event.sender)) throw new Error('Settings popup required')
+    return `Electron ${process.versions.electron} · ${process.platform} ${process.arch}`
+  })
 
   ipcMain.handle('comfy-titlepopup:global-settings-check-for-update', async (event) => {
     const popupEntry = titlePopupsByWebContents.get(event.sender.id)

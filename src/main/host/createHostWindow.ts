@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, dialog, ipcMain } from 'electron'
 import type { WebContentsView } from 'electron'
 import path from 'path'
 import { titleBarApps, TITLE_BAR_APPS_CHANNEL } from '../apps/appPageView'
@@ -9,6 +9,8 @@ import type { InstallationRecord } from '../installations'
 import { getAppVersion } from '../lib/ipc'
 import { hasBuildsRunningForAppsOnly, stopEveryBuildRunningForAppsOnly } from '../apps/localComfy'
 import { attachContextMenu } from '../lib/contextMenu'
+import * as i18n from '../lib/i18n'
+import { LEAVE_PAGE_BUTTON, leavePagePrompt } from './leavePagePrompt'
 import { tryOpenExternalUrl } from '../lib/openExternal'
 import { guardPermissionRequests } from '../lib/sessionPermissions'
 import {
@@ -35,6 +37,7 @@ import {
 } from '../lib/titleBarOverlay'
 import {
   _hasActiveLocalLaunch,
+  _isRestartingLocalBuild,
   _registerExtraBroadcastTarget,
   _runningSessions,
   _unregisterExtraBroadcastTarget,
@@ -78,7 +81,6 @@ import {
   hasRunningSessionForEntry,
   isChooserHost,
   isInstallHost,
-  isOverlayPanel,
   nextWindowKey,
   registerHostEntry,
   revealColdStartHostIfPending,
@@ -134,7 +136,11 @@ export function shouldShowInstallCloseConfirm(
 }
 
 function localComfyRunningOrStarting(): boolean {
-  return [..._runningSessions.values()].some((session) => !session.url) || _hasActiveLocalLaunch()
+  return (
+    [..._runningSessions.values()].some((session) => !session.url) ||
+    _hasActiveLocalLaunch() ||
+    _isRestartingLocalBuild()
+  )
 }
 
 export function desktopStaysWithoutWindows(): boolean {
@@ -171,10 +177,11 @@ export function shouldBailAfterCloseChoice(
 const APP_ICON = path.join(__dirname, '..', '..', 'assets', 'Comfy_Logo_x256.png')
 const APP_VERSION = getAppVersion()
 
-export const CHOOSER_HOST_TITLE_TEXT = 'Artify'
+export const CHOOSER_HOST_TITLE_TEXT = 'Comfy Desktop'
 export const CHOOSER_HOST_WINDOW_TITLE = `${CHOOSER_HOST_TITLE_TEXT} · v${APP_VERSION}`
 
 const CHOOSER_HOST_BOUNDS_KEY = 'chooser'
+export const CLOUD_DEPLOYMENT_BOUNDS_KEY = 'cloud-deployment'
 
 export interface HostWindowFactories {
   consultPanelRendererClose: (
@@ -217,7 +224,7 @@ const PASSKEY_BANNER_JS =
   `(function(){` +
   `if(document.getElementById('comfy-passkey-banner'))return;` +
   `const b=document.createElement('div');b.id='comfy-passkey-banner';` +
-  `b.textContent='\\u24d8 Passkeys are not supported in Artify on macOS. Please use your password or verification code to sign in.';` +
+  `b.textContent='\\u24d8 Passkeys are not supported in Comfy Desktop on macOS. Please use your password or verification code to sign in.';` +
   `document.body.prepend(b);` +
   `document.body.style.paddingTop=(b.offsetHeight)+'px';` +
   `new MutationObserver(function(){` +
@@ -301,6 +308,7 @@ function liveHostOrigins(): { x: number; y: number }[] {
 }
 
 function liveBoundsKeyFor(entry: ComfyWindowEntry): string {
+  if (entry.cloudDeploymentId != null) return CLOUD_DEPLOYMENT_BOUNDS_KEY
   return entry.installationId ?? CHOOSER_HOST_BOUNDS_KEY
 }
 
@@ -477,24 +485,14 @@ export function createHostWindow(opts: CreateHostWindowOpts): CreateHostWindowRe
     const activeComfyView = entry?.comfyView ?? comfyView
 
     const mode = entry ? computeBodyMode(entry) : 'comfy'
-    const isOverlayMode = isOverlayPanel(mode)
+    const isOverlayMode = mode === 'feedback'
     const showPanel = mode !== 'comfy' && !(isOverlayMode && entry?.pendingOverlayReveal)
     if (showPanel && entry?.panelView) {
       entry.panelView.setBounds(bodyRect)
       entry.panelView.setVisible(true)
       if (isOverlayMode) {
-        if (entry.overlayFromChooser) {
-          // Overlay opened on the A UI: the panelView was navigated to the
-          // native panel app (PanelApp renders the modal). Keep ComfyUI hidden
-          // so the modal doesn't read as an A→C switch — it floats where the
-          // A UI was, and closing restores 'chooser'. (The C canvas under an
-          // overlay opened from the C side stays visible, as before.)
-          activeComfyView.setBounds({ x: 0, y: titleBarTotal, width: 0, height: 0 })
-          activeComfyView.setVisible(false)
-        } else {
-          activeComfyView.setBounds(bodyRect)
-          activeComfyView.setVisible(true)
-        }
+        activeComfyView.setBounds(bodyRect)
+        activeComfyView.setVisible(true)
       } else {
         activeComfyView.setBounds({ x: 0, y: titleBarTotal, width: 0, height: 0 })
         activeComfyView.setVisible(false)
@@ -556,10 +554,10 @@ export function createHostWindow(opts: CreateHostWindowOpts): CreateHostWindowRe
   comfyWindow.on('focus', () => {
     const entry = comfyWindows.get(windowKey)
     if (entry) showPendingDiskSpaceWarning(entry)
-    if (entry?.installationId) {
+    if (entry?.installationId && entry.cloudDeploymentId == null) {
       setLastFocusedInstallationId(entry.installationId)
     }
-    if (entry) {
+    if (entry && entry.cloudDeploymentId == null) {
       if (hasRunningSessionForEntry(entry)) recordInstanceSurface(entry.installationId)
       else recordDashboardSurface()
     }
@@ -570,17 +568,7 @@ export function createHostWindow(opts: CreateHostWindowOpts): CreateHostWindowRe
     if (titleBarView.webContents.isDestroyed()) return
     const entry = comfyWindows.get(windowKey)
     titleBarView.webContents.send('comfy-titlebar:panel-changed', entry?.activePanel ?? 'comfy')
-    // Authoritative body-mode push: gates the A-segment of the A/C switch
-    // (A UI only enterable once the ComfyUI canvas is live).
-    titleBarView.webContents.send(
-      'comfy-titlebar:body-mode-changed',
-      entry ? computeBodyMode(entry) : 'comfy'
-    )
     if (entry) {
-      // Authoritative surface push so the A/C segmented switch paints
-      // the right side on cold boot (URL `surface` param is only a
-      // seed; setPanelSurface flips it at runtime).
-      titleBarView.webContents.send('comfy-titlebar:surface-changed', entry.panelSurface)
       titleBarView.webContents.send('comfy-titlebar:theme-changed', entry.lastTheme)
       titleBarView.webContents.send('comfy-titlebar:title-changed', entry.titleBarText)
       titleBarView.webContents.send('comfy-titlebar:source-category-changed', entry.sourceCategory)
@@ -618,13 +606,6 @@ export function createHostWindow(opts: CreateHostWindowOpts): CreateHostWindowRe
     e.preventDefault()
     if (closingInFlight) return
     closingInFlight = true
-    // Last-resort deadline. Every awaited step below (renderer consult,
-    // system-modal confirmation) has its own timeout, but a stuck promise in
-    // any of them used to pin closingInFlight forever and swallow every later
-    // click on the × — the window simply would not close. Force-destroy here.
-    const forceCloseTimer = setTimeout(() => {
-      if (!comfyWindow.isDestroyed()) comfyWindow.destroy()
-    }, 5000)
     void (async () => {
       try {
         const entry = comfyWindows.get(windowKey)
@@ -669,7 +650,6 @@ export function createHostWindow(opts: CreateHostWindowOpts): CreateHostWindowRe
         })
         comfyWindow.destroy()
       } finally {
-        clearTimeout(forceCloseTimer)
         closingInFlight = false
       }
     })()
@@ -704,11 +684,6 @@ export function createHostWindow(opts: CreateHostWindowOpts): CreateHostWindowRe
     coldStartPendingReveal: false,
     maximizeOnReveal: placement.maximizeOnReveal,
     _installCleanup: null,
-    // 默认进入 C 侧原生界面（chooser：安装选择/实例管理），A UI 由两侧
-    // 浮动按钮互切（C 侧 🎨 浮标 loadArtifyLab、A 侧 comfyui 浮标
-    // loadComfyUI）。此前单窗口模式开机直进 A UI，安装引导藏在按钮后面。
-    panelSurface: 'chooser',
-    surfaceBeforeOverlay: null,
     detachInstall: () => {}
   }
   entry.detachInstall = () => fx.detachInstallImpl(entry)
@@ -793,11 +768,26 @@ export function buildComfyView(
     return { action: 'deny' }
   })
   comfyContents.on('will-prevent-unload', (e) => {
-    if (!comfyWindows.has(windowKey)) return
+    const entry = comfyWindows.get(windowKey)
+    if (!entry) return
+    if (entry.leaveConsent === 'ask' && !confirmsLeavingPage(entry)) {
+      entry.leaveConsent = 'refused'
+      return
+    }
     e.preventDefault()
   })
   attachContextMenu(comfyWindow, comfyContents)
   return comfyView
+}
+
+function confirmsLeavingPage(entry: ComfyWindowEntry): boolean {
+  if (entry.window.isDestroyed()) return true
+  return (
+    dialog.showMessageBoxSync(
+      entry.window,
+      leavePagePrompt((key, params) => i18n.t(key, params))
+    ) === LEAVE_PAGE_BUTTON
+  )
 }
 
 export function rebuildComfyViewIfNeeded(
@@ -814,12 +804,6 @@ export function rebuildComfyViewIfNeeded(
     {
       nodeIntegration: false,
       contextIsolation: true,
-      // comfyPreload requires the shared chunks/*.js — a sandboxed preload
-      // can't require() relative chunks (see the sandbox: false notes on the
-      // title-bar preload). Without the preload, neither __comfyDesktop2 nor
-      // the legacy electronAPI bridge exist in the ComfyUI view, which disables
-      // the injected artifylab switch button.
-      sandbox: false,
       preload: path.join(__dirname, '../preload/comfyPreload.js'),
       partition: expectedPartition
     },
@@ -884,12 +868,6 @@ export function openChooserHostWindow(
     comfyWebPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
-      // comfyPreload requires the shared chunks/*.js (see the sandbox note on
-      // the title-bar preload) — a sandboxed preload can't require() relative
-      // chunks and the bridge dies with `module not found: ./chunks/...`,
-      // which disables `window.electronAPI` in the ComfyUI view and silently
-      // breaks comfy_inject.js (server_origin lookup / floating button).
-      sandbox: false,
       preload: path.join(__dirname, '../preload/comfyPreload.js'),
       partition: 'persist:shared'
     },

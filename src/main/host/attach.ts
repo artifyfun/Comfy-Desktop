@@ -6,13 +6,9 @@ import { getModelDownloadContentScript } from '../lib/comfyContentScript'
 import { runGateScript } from '../lib/comfyRunGateScript'
 import { hasRunGate, runGateState } from '../catalog/runGate'
 import { getComfyTerminalContentScript } from '../lib/comfyTerminalContentScript'
-import { getComfyInjectScriptSource } from './comfyInject'
-import { getMcpSidebarContentScript } from '../lib/mcpSidebarContentScript'
-import { refreshComfyTabBody } from './panelView'
-import { getFlagAsync, recordExposure } from '../lib/experiments'
 import { closeInstallPopouts } from '../lib/popoutWindows'
 import {
-  _hasActiveLaunch,
+  _isStartingBuild,
   _operationAborts,
   keepsComfyRunningWhenWindowCloses,
   noteWindowClosed,
@@ -25,7 +21,7 @@ import { refreshStaffFlagTargeting } from '../lib/staffFlagTargeting'
 import { noteCloudEntered } from '../lib/cloudEntry'
 import { cloudReloadUrl } from '../lib/cloudWorkspace'
 import { noteCanvasRendered } from '../lib/canvasEntry'
-import { claimRenderCrashReporting, forwardDatadogError } from '../lib/processErrorHandlers'
+import { forwardDatadogError } from '../lib/processErrorHandlers'
 import { recordInstanceSurface } from '../lib/lastSession'
 import {
   activateFirebaseAuthReporter,
@@ -40,7 +36,7 @@ import {
   isInstallHost,
   setLastFocusedInstallationId
 } from './registry'
-import type { ComfyWindowEntry } from './registry'
+import type { ComfyWindowEntry, ZoomResetSource } from './registry'
 import { navigatorFor } from './buildNavigator'
 import { createUserAttention } from './userAttention'
 import { reconcileCloudViewSession } from '../auth/cloudViewSession'
@@ -49,20 +45,7 @@ const APP_VERSION = getAppVersion()
 
 const TERMINAL_INJECTION_SOURCE_IDS = new Set(['standalone', 'portable', 'git'])
 
-/** PostHog kill-switch for the Local MCP sidebar icon (Artify: default on;
- *  an explicit `false` disables the injection). */
-const MCP_SIDEBAR_FLAG = 'mcp_sidebar_enabled'
-
-/** Allow MCP sidebar inject only if attach is active, flag is enabled, and view is not destroyed. */
-export function shouldInjectMcpSidebar(state: {
-  attachActive: boolean
-  enabled: boolean
-  destroyed: boolean
-}): boolean {
-  return state.attachActive && state.enabled && !state.destroyed
-}
-
-export type ZoomResetSource = 'titlebar' | 'menu' | 'shortcut'
+export type { ZoomResetSource }
 
 export interface AttachFactories {
   comfyZoomResets: Map<string, (source: ZoomResetSource) => void>
@@ -89,6 +72,7 @@ export interface AttachInstallOpts {
   installation: InstallationRecord
   comfyUrl: string
   isLocal: boolean
+  cloudDeploymentId?: string
 }
 
 export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts): boolean {
@@ -112,6 +96,8 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
   }
   const fx = getFactories()
   const { installation, comfyUrl, isLocal } = opts
+  const cloudDeploymentId = opts.cloudDeploymentId ?? null
+  const isDeploymentWindow = cloudDeploymentId !== null
   const installationId = installation.id
   const comfyContents = entry.comfyView.webContents
   const comfyWindow = entry.window
@@ -121,25 +107,24 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
   entry.installationId = installationId
   entry.comfyUrl = comfyUrl
   entry.titleBarText = installation.name
+  entry.titleBarOverride = null
   entry.sourceCategory = sourceMap[installation.sourceId]?.category ?? null
   entry.previewInstallationId = null
-  indexInstallationId(installationId, entry.windowKey)
+  entry.cloudDeploymentId = cloudDeploymentId
+  if (!isDeploymentWindow) indexInstallationId(installationId, entry.windowKey)
 
-  if (comfyWindow.isFocused()) {
+  if (comfyWindow.isFocused() && !isDeploymentWindow) {
     setLastFocusedInstallationId(installationId)
     recordInstanceSurface(installationId)
   }
 
   let currentInstallName = installation.name
 
-  // Flags async tasks for this attach; cleared by `_installCleanup`.
-  // `isDestroyed()` isn't enough — `comfyContents` may outlive detachment.
-  let attachActive = true
   let currentPageTitle = ''
   const refreshOsWindowTitle = (): void => {
     if (comfyWindow.isDestroyed()) return
-    const suffix = currentPageTitle ? ` — ${currentPageTitle}` : ''
-    comfyWindow.setTitle(`${currentInstallName}${suffix} — Artify v${APP_VERSION}`)
+    const suffix = currentPageTitle ? ` · ${currentPageTitle}` : ''
+    comfyWindow.setTitle(`${currentInstallName}${suffix} · Comfy Desktop v${APP_VERSION}`)
   }
   refreshOsWindowTitle()
 
@@ -156,7 +141,7 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
 
   const onInstallationUpdated = (updated: InstallationRecord): void => {
     if (updated.id !== entry.installationId) return
-    const nextTabText = updated.name
+    const nextTabText = entry.titleBarOverride ?? updated.name
     if (nextTabText !== entry.titleBarText) {
       entry.titleBarText = nextTabText
       if (!titleBarView.webContents.isDestroyed()) {
@@ -315,50 +300,13 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
     `})()`
 
   const onDomReady = (): void => {
-    // The ComfyUI page reached the canvas — re-evaluate the body mode now.
-    // Attach may have run while the process was still spawning (so the
-    // title-bar push said 'comfy-lifecycle' and prewarmAttachedPanel's
-    // early-return path left the A-segment gated); dom-ready is the exact
-    // "loaded into the canvas" moment the gate waits for.
-    refreshComfyTabBody(installationId)
     comfyContents.executeJavaScript(COMFY_THEME_OBSERVER_JS).catch(() => {})
     comfyContents.executeJavaScript(getModelDownloadContentScript()).catch(() => {})
-    // Inject the artifylab floating switch button so the user can flip
-    // back from the ComfyUI view to the ArtifyLab UI. Shared with the
-    // WorkflowModal iframe injection (panelView.ts); the script's own
-    // `__artifyInjectLoaded` guard makes re-injection a no-op.
-    const comfyInjectJs = getComfyInjectScriptSource()
-    if (comfyInjectJs) {
-      comfyContents
-        .executeJavaScript(comfyInjectJs)
-        .catch((e) => console.warn('[artify-inject] executeJavaScript failed:', e))
-    }
-    // Upstream run gate: the "starting" overlay ComfyUI shows until the run
-    // reaches the canvas. Injected last so it sits above the page content.
     if (isLocal && hasRunGate(installationId)) {
       comfyContents.executeJavaScript(runGateScript(runGateState(installationId))).catch(() => {})
     }
     if (isLocal && TERMINAL_INJECTION_SOURCE_IDS.has(installation.sourceId)) {
       comfyContents.executeJavaScript(getComfyTerminalContentScript()).catch(() => {})
-      // Local MCP sidebar icon. Same install gate as the terminal.
-      // Artify fork semantics merged with upstream's async-flag fix:
-      // default ON — the button opens Artify's embedded-MCP config
-      // panel; the PostHog flag remains a remote kill-switch (explicit
-      // `false` disables, absent/anything else enables). `getFlagAsync`
-      // awaits the in-flight boot fetch so a cold start (empty cache)
-      // still resolves the flag before the gate decides; re-check the
-      // view is alive after the await.
-      void (async () => {
-        const enabled = (await getFlagAsync(MCP_SIDEBAR_FLAG)) !== false
-        // The await can outlive the attach — see `shouldInjectMcpSidebar`.
-        if (
-          !shouldInjectMcpSidebar({ attachActive, enabled, destroyed: comfyContents.isDestroyed() })
-        ) {
-          return
-        }
-        recordExposure(MCP_SIDEBAR_FLAG, 'enabled', 'cache')
-        comfyContents.executeJavaScript(getMcpSidebarContentScript()).catch(() => {})
-      })()
     }
     void refreshStaffFlagTargeting(comfyContents)
 
@@ -433,14 +381,16 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
     })
   }
 
-  fx.comfyZoomResets.set(installationId, (source) => {
+  const resetZoom = (source: ZoomResetSource): void => {
     if (comfyContents.isDestroyed()) return
     const previousLevel = comfyContents.getZoomLevel()
     if (previousLevel === 0) return
     comfyContents.setZoomLevel(0)
     pushZoom()
     emitZoomReset(source, previousLevel)
-  })
+  }
+  entry.resetZoom = resetZoom
+  if (!isDeploymentWindow) fx.comfyZoomResets.set(installationId, resetZoom)
   const onDidFailLoad = (
     _e: Electron.Event,
     code: number,
@@ -474,23 +424,9 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
       }
     })
     userAttention.setNeeded(false)
-    if (navigator.reloadAfterCrash() === 'gave-up') reportCrashReloadsStopped(details)
-  }
-  const reportCrashReloadsStopped = (details: Electron.RenderProcessGoneDetails): void => {
-    forwardDatadogError({
-      source: 'comfy-window-crash-reloads-stopped',
-      message: 'Comfy window stopped reloading after repeated renderer crashes',
-      level: 'critical',
-      context: {
-        origin: 'main-process',
-        installationId: entry.installationId ?? '(detached)',
-        reason: details.reason,
-        exitCode: details.exitCode
-      }
-    })
+    navigator.refresh()
   }
   comfyContents.on('render-process-gone', onRenderProcessGone)
-  const releaseRenderCrashReporting = claimRenderCrashReporting(comfyContents)
 
   attachSessionDownloadHandler(comfyContents.session)
 
@@ -499,9 +435,6 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
   entry._installCleanup = (): void => {
     if (entry._installCleanup === null) return
     entry._installCleanup = null
-    // Retire async work still pending from this attach so a late resolution
-    // can't touch a detached or re-attached view.
-    attachActive = false
     deactivateFirebaseAuthReporter(comfyContents)
     userAttention.dispose()
     installationEvents.off('updated', onInstallationUpdated)
@@ -513,15 +446,18 @@ export function attachInstall(entry: ComfyWindowEntry, opts: AttachInstallOpts):
       comfyContents.off('dom-ready', onDomReady)
       comfyContents.off('did-fail-load', onDidFailLoad)
       comfyContents.off('render-process-gone', onRenderProcessGone)
-      releaseRenderCrashReporting()
       comfyContents.off('before-input-event', onBeforeInputEvent)
       comfyContents.off('zoom-changed', onZoomChanged)
     }
     const id = entry.installationId
-    if (id !== null) {
+    entry.resetZoom = undefined
+    if (id !== null && isDeploymentWindow) {
+      entry.cloudDeploymentId = null
+      entry.installationId = null
+    } else if (id !== null) {
       const keepsRunning = isLocal && keepsComfyRunningWhenWindowCloses()
       const inFlight = _operationAborts.get(id)
-      if (inFlight && !(keepsRunning && _hasActiveLaunch(id))) {
+      if (inFlight && !(keepsRunning && _isStartingBuild(id))) {
         inFlight.abort()
         _operationAborts.delete(id)
       }

@@ -6,7 +6,6 @@ import type { NewWindowDashboardPage } from '@comfyorg/desktop-host-contract/src
 import { isLocalInstall } from './localInstall'
 import { normaliseCategory, viewKindFor } from '@comfyorg/desktop-host-contract/src/shared/viewKind'
 import type { ViewKind } from '@comfyorg/desktop-host-contract/src/shared/viewKind'
-import { visibleSurfaceOf } from '@comfyorg/desktop-host-contract/src/shared/visibleSurface'
 
 export const hostInstallEvents = new EventEmitter()
 
@@ -19,14 +18,6 @@ export type ComfyPanelKey =
   | 'track'
   | 'load-snapshot'
   | 'progress'
-  /** Single-window mode: the panel body hosts the A UI / install picker
-   *  ("Comfy pill → chooser" is the install-less mapping; this is the same
-   *  surface as an explicit panel key so `setActivePanel` can flip back to
-   *  the A UI from an install-backed window). */
-  | 'chooser'
-  /** Overlay mode (like `'feedback'`): the MCP setup modal mounts over the live
-   *  canvas, which stays visible underneath and dimmed. Set programmatically. */
-  | 'mcp-setup'
 
 export const VALID_PANELS: ReadonlySet<ComfyPanelKey> = new Set([
   'comfy',
@@ -36,27 +27,8 @@ export const VALID_PANELS: ReadonlySet<ComfyPanelKey> = new Set([
   'new-install',
   'track',
   'load-snapshot',
-  'progress',
-  'chooser',
-  'mcp-setup'
+  'progress'
 ])
-
-/**
- * Overlay bodies (feedback / mcp-setup / announcement) are rendered by the
- * native panel app (PanelApp.vue), never by the A UI frontend. Single source
- * of truth for that set — panelView's loadPanelContent / setActivePanel /
- * isOverlayPanel call sites all read this predicate so a new overlay key
- * can't be added to the type without this decision point lighting up.
- */
-export const OVERLAY_PANELS: ReadonlySet<string> = new Set([
-  'feedback',
-  'mcp-setup',
-  'announcement'
-])
-
-export function isOverlayPanel(p: string): boolean {
-  return OVERLAY_PANELS.has(p)
-}
 
 export type BodyMode =
   | 'comfy'
@@ -69,7 +41,8 @@ export type BodyMode =
   | 'new-install'
   | 'track'
   | 'load-snapshot'
-  | 'mcp-setup'
+
+export type ZoomResetSource = 'titlebar' | 'menu' | 'shortcut'
 
 export interface ComfyWindowEntry {
   windowKey: number
@@ -79,48 +52,25 @@ export interface ComfyWindowEntry {
   panelView: WebContentsView | null
   activePanel: ComfyPanelKey
   pendingOverlayReveal?: boolean
+  resetZoom?: (source: ZoomResetSource) => void
   overlayRevealTimer?: ReturnType<typeof setTimeout>
 
   lastTheme: { bg: string; text: string }
   layoutViews: () => void
   comfyUrl: string
   installationId: string | null
+  cloudDeploymentId?: string | null
   constructedPartition: string | null
   firstUseMode: FirstUseMode
   titleBarText: string
+  titleBarOverride?: string | null
+  leaveConsent?: 'ask' | 'refused' | null
   sourceCategory: string | null
   previewInstallationId: string | null
   coldStartPendingReveal: boolean
   maximizeOnReveal?: boolean
   _installCleanup: (() => void) | null
-  /** What the panelView currently hosts: the A UI (artifylab frontend, single-
-   *  window mode) or the native chooser/panel app. `setPanelSurface` navigates
-   *  between them; `ensurePanelView` (re)builds to whichever is current. */
-  panelSurface: 'artify' | 'chooser'
-  /** While an overlay modal (feedback / mcp-setup / announcement) is open over
-   *  the A UI surface, remembers the surface so `setActivePanel` can navigate
-   *  the panelView back to the A UI when the overlay closes. `null` when the
-   *  panel is hosting the native chooser/panel app or no overlay is pending. */
-  surfaceBeforeOverlay: 'artify' | null
-  /** While an overlay is open, records which body the user was on when it
-   *  opened ('chooser' = A UI visible, 'comfy' = C canvas visible). Drives
-   *  closeCurrentPanel (restore to the right surface) and layoutViews (whether
-   *  the C canvas stays visible under the overlay). `undefined` when no overlay
-   *  is pending. `surfaceBeforeOverlay` alone can't tell these apart: the C
-   *  canvas with a hidden A UI panel also carries panelSurface='artify'. */
-  overlayFromChooser?: boolean
   detachInstall: () => void
-}
-
-/**
- * 用户实际看到的表面（'comfy' = C 画布可见，'artify' = panelView 可见）。
- * 单一判定源（src/shared/visibleSurface.ts）：titlebar 高亮语义、set-surface
- * backstop、devtools 路由都必须走这里，禁止再手写 `activePanel==='comfy'
- * && panelSurface!==…` 式的局部公式——2026-08 的 A/C 倒挂死锁正是公式
- * 分裂的产物。
- */
-export function visibleSurface(entry: ComfyWindowEntry): 'artify' | 'comfy' | 'chooser' {
-  return visibleSurfaceOf({ panelSurface: entry.panelSurface, activePanel: entry.activePanel })
 }
 
 export const comfyWindows = new Map<number, ComfyWindowEntry>()
@@ -169,11 +119,24 @@ export function getEntryByInstallationId(installationId: string): ComfyWindowEnt
   return key === undefined ? undefined : comfyWindows.get(key)
 }
 
+export function findCloudDeploymentWindow(
+  installationId: string,
+  deploymentId: string
+): ComfyWindowEntry | null {
+  for (const entry of comfyWindows.values()) {
+    if (entry.window.isDestroyed()) continue
+    if (entry.installationId === installationId && entry.cloudDeploymentId === deploymentId) {
+      return entry
+    }
+  }
+  return null
+}
+
 function isInstallationShownInWindow(installationId: string): boolean {
   if (pendingAttachClaims.has(installationId)) return true
   for (const entry of comfyWindows.values()) {
     if (entry.window.isDestroyed()) continue
-    if (entry.installationId === installationId) return true
+    if (entry.installationId === installationId && entry.cloudDeploymentId == null) return true
     if (entry.previewInstallationId === installationId) return true
   }
   return false
@@ -188,6 +151,7 @@ export function canRestartFromPicker(
   installationId: string,
   launchingInstallationIds: readonly string[]
 ): boolean {
+  if (parentEntry.cloudDeploymentId != null) return false
   const boundInstallationId = parentEntry.installationId ?? parentEntry.previewInstallationId
   if (boundInstallationId != null) return boundInstallationId === installationId
   return unhostedLaunches(launchingInstallationIds).includes(installationId)
@@ -251,6 +215,7 @@ export function computeBodyMode(entry: ComfyWindowEntry): BodyMode {
     return entry.activePanel === 'comfy' ? 'chooser' : entry.activePanel
   }
   if (entry.activePanel !== 'comfy') return entry.activePanel
+  if (entry.cloudDeploymentId != null) return 'comfy'
   if (_isStopping(entry.installationId)) return 'comfy-lifecycle'
   return _runningSessions.has(entry.installationId) ? 'comfy' : 'comfy-lifecycle'
 }
@@ -429,7 +394,9 @@ export function routeBuildOpen(
 ): BuildOpenRoute {
   const own = findWindowForBuild(installationId)
   if (own) return { kind: 'focus', entry: own }
-  if (requester?.installationId === installationId) return { kind: 'ignore' }
+  if (requester?.installationId === installationId && requester.cloudDeploymentId == null) {
+    return { kind: 'ignore' }
+  }
   const homeRequester = requester && isHomeHostEntry(requester) ? requester : null
   if (launchingInstallationIds.includes(installationId)) {
     return { kind: 'show-starting', entry: homeRequester }

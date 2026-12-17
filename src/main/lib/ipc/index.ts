@@ -21,6 +21,7 @@ import {
   sweepOrphanPartitions,
   UPDATE_CHECK_INTERVAL
 } from './shared'
+import { CLOUD_LAUNCH_URL, STAGING_CLOUD_PREVIEW_URL } from '../../cloud/config'
 import { trackGitBackendSetup } from '../gitBackendReady'
 import { R2_BASE_URL } from '../r2Mirror'
 import * as releaseCache from '../release-cache'
@@ -44,7 +45,9 @@ import {
 } from './registerCreditBalanceHandlers'
 import { registerAssetsHandlers } from '../assets'
 import { registerAssetWorkflowHandlers } from '../assetWorkflows'
+import { registerRecentWorkflowHandlers } from '../recentWorkflows'
 import { registerEmbeddedSessionHandlers } from './registerEmbeddedSessionHandlers'
+import { registerManagedBuildsHandlers } from './registerManagedBuildsHandlers'
 import { registerCatalogHandlers } from './registerCatalogHandlers'
 import { registerAppsHandlers } from './registerAppsHandlers'
 import { registerAppsLocalHandlers } from './registerAppsLocalHandlers'
@@ -67,7 +70,6 @@ import {
 export {
   getAppVersion,
   stopRunning,
-  cancelLaunching,
   hasRunningSessions,
   getSessionProcess,
   hasActiveOperations,
@@ -99,7 +101,7 @@ export function register(callbacks: RegisterCallbacks = {}): Promise<void> {
       {
         name: installations.CLOUD_INSTALL_NAME,
         sourceId: installations.CLOUD_SOURCE_ID,
-        remoteUrl: 'https://cloud.comfy.org/',
+        remoteUrl: CLOUD_LAUNCH_URL,
         launchMode: 'window',
         browserPartition: 'shared'
       }
@@ -109,19 +111,17 @@ export function register(callbacks: RegisterCallbacks = {}): Promise<void> {
     .ensureExists(installations.CLOUD_SOURCE_ID, {
       name: installations.CLOUD_INSTALL_NAME,
       sourceId: installations.CLOUD_SOURCE_ID,
-      remoteUrl: 'https://cloud.comfy.org/',
+      remoteUrl: CLOUD_LAUNCH_URL,
       launchMode: 'window',
       browserPartition: 'shared',
       status: 'installed'
     })
     .catch(warnStartupWrite('ensureExists(cloud)'))
-  installations.enforceCloudName().catch(warnStartupWrite('enforceCloudName'))
+  installations
+    .enforceCloudDefaults(STAGING_CLOUD_PREVIEW_URL)
+    .catch(warnStartupWrite('enforceCloudDefaults'))
 
   {
-    // TCC 防护：dev 模式下未签名 Electron 访问 ~/Documents 会被 macOS
-    // 拒绝（EACCES/EPERM），assertReadable 直接 throw 会炸掉整个
-    // register() 启动链（unhandledRejection → 窗口不显示）。此处探测
-    // 仅用于自动登记 legacy 安装，失败降级为 null 即可（不阻断启动）。
     let desktopInfo: ReturnType<typeof detectDesktopInstall> = null
     try {
       desktopInfo = detectDesktopInstall()
@@ -343,9 +343,11 @@ export function register(callbacks: RegisterCallbacks = {}): Promise<void> {
   registerCrashHandlers()
   registerTelemetryHandlers()
   registerDevPlatformHandlers()
+  registerManagedBuildsHandlers()
   registerCreditBalanceHandlers()
   registerAssetsHandlers()
   registerAssetWorkflowHandlers()
+  registerRecentWorkflowHandlers()
   registerEmbeddedSessionHandlers()
   registerCatalogHandlers()
   registerAppsHandlers()

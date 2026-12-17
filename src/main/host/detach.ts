@@ -45,12 +45,7 @@ async function consultPanelRenderer(
     const ackChannel = `${requestPrefix}-ack`
     const responseChannel = `${requestPrefix}-response`
     let settled = false
-    const finish = (result: PanelConsultResult): void => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve(result)
-    }
+    let acked = false
     const cleanup = (): void => {
       ipcMain.off(ackChannel, onAck)
       ipcMain.off(responseChannel, onResponse)
@@ -65,10 +60,7 @@ async function consultPanelRenderer(
     ): void => {
       if (event.sender !== panelView.webContents) return
       if (payload?.requestId !== requestId) return
-      // An ack only means the renderer received the request; it does NOT mean
-      // the answer is coming.  Treat it as a keep-alive but keep the timeout
-      // armed — a renderer that acks then hangs on a modal must never pin the
-      // close promise forever.  The deadline below always falls back.
+      acked = true
     }
     const onResponse = (
       event: Electron.IpcMainEvent,
@@ -76,10 +68,16 @@ async function consultPanelRenderer(
     ): void => {
       if (event.sender !== panelView.webContents) return
       if (payload?.requestId !== requestId) return
-      finish(payload?.defer ? 'defer' : payload?.cleared ? 'cleared' : 'aborted')
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(payload?.defer ? 'defer' : payload?.cleared ? 'cleared' : 'aborted')
     }
     const onCrash = (): void => {
-      finish(fallback)
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(fallback)
     }
     ipcMain.on(ackChannel, onAck)
     ipcMain.on(responseChannel, onResponse)
@@ -88,12 +86,17 @@ async function consultPanelRenderer(
     try {
       panelView.webContents.send(requestPrefix, { requestId })
     } catch {
-      finish(fallback)
+      settled = true
+      cleanup()
+      resolve(fallback)
       return
     }
-    // Unconditional deadline: the renderer acked but never answered is the
-    // common hang (a modal that never resolves).  Fall back regardless of ack.
-    setTimeout(() => finish(fallback), 2000)
+    setTimeout(() => {
+      if (settled || acked) return
+      settled = true
+      cleanup()
+      resolve(fallback)
+    }, 2000)
   })
 }
 
@@ -289,6 +292,7 @@ export function _detachInstallImpl(entry: ComfyWindowEntry): void {
   }
 
   entry.titleBarText = CHOOSER_HOST_TITLE_TEXT
+  entry.titleBarOverride = null
   entry.sourceCategory = null
   entry.previewInstallationId = null
   entry.activePanel = 'comfy'

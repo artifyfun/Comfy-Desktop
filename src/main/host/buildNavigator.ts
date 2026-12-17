@@ -4,12 +4,8 @@ import type { SplashTheme } from '../lib/theme'
 import type { ComfyWindowEntry } from './registry'
 
 export const LOAD_RETRY_DELAY_MS = 2000
-export const CRASH_RELOAD_DELAYS_MS: readonly number[] = [0, 2000, 8000]
-export const CRASH_RELOAD_WINDOW_MS = 60_000
 
 export type NavigationResult = 'loaded' | 'superseded'
-
-export type CrashReloadOutcome = 'reloading' | 'gave-up' | 'not-reloadable'
 
 export interface AttachedBuild {
   reloadUrl: () => string
@@ -29,10 +25,8 @@ export interface BuildNavigator {
   open(url: string): Promise<NavigationResult>
   startOpening(url: string): void
   refresh(): void
-  reloadAfterCrash(): CrashReloadOutcome
   readonly retryPending: boolean
   retryAfterFailure(): void
-  showSplash(theme: SplashTheme): Promise<void>
   reopenBehindSplash(reopen: SplashReopen): Promise<void>
   keepCurrentPage(): void
   blank(): void
@@ -43,7 +37,6 @@ function createBuildNavigator(entry: ComfyWindowEntry): BuildNavigator {
   let latestReopen = 0
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let build: AttachedBuild | null = null
-  let recentCrashes: number[] = []
 
   const contents = (): WebContents => entry.comfyView.webContents
 
@@ -73,32 +66,13 @@ function createBuildNavigator(entry: ComfyWindowEntry): BuildNavigator {
     void open(url).catch(() => {})
   }
 
-  const mayReloadNow = (): boolean =>
-    build !== null && !entry.window.isDestroyed() && build.mayReload()
-
-  const reloadBuild = (): void => {
-    if (!build || !mayReloadNow()) return
-    const url = build.reloadUrl()
-    contents().stop()
-    startOpening(url)
-  }
-
-  const noteCrash = (): number => {
-    const now = Date.now()
-    recentCrashes = recentCrashes.filter((at) => now - at < CRASH_RELOAD_WINDOW_MS)
-    recentCrashes.push(now)
-    return recentCrashes.length
-  }
-
   return {
     attach(attached) {
       build = attached
-      recentCrashes = []
     },
 
     detach() {
       build = null
-      recentCrashes = []
       latestReopen++
       supersedeEarlierNavigations()
     },
@@ -108,27 +82,10 @@ function createBuildNavigator(entry: ComfyWindowEntry): BuildNavigator {
     startOpening,
 
     refresh() {
-      reloadBuild()
-    },
-
-    reloadAfterCrash() {
-      const delay = CRASH_RELOAD_DELAYS_MS[noteCrash() - 1]
-      if (delay === undefined) {
-        cancelRetry()
-        return 'gave-up'
-      }
-      if (!mayReloadNow()) return 'not-reloadable'
-      cancelRetry()
-      if (delay === 0) {
-        reloadBuild()
-        return 'reloading'
-      }
-      const crashedBuild = build
-      retryTimer = setTimeout(() => {
-        retryTimer = null
-        if (build === crashedBuild) reloadBuild()
-      }, delay)
-      return 'reloading'
+      if (!build || entry.window.isDestroyed() || !build.mayReload()) return
+      const url = build.reloadUrl()
+      contents().stop()
+      startOpening(url)
     },
 
     get retryPending() {
@@ -143,11 +100,6 @@ function createBuildNavigator(entry: ComfyWindowEntry): BuildNavigator {
         if (build !== failedBuild || !failedBuild.mayReload() || entry.window.isDestroyed()) return
         startOpening(failedBuild.reloadUrl())
       }, LOAD_RETRY_DELAY_MS)
-    },
-
-    async showSplash(theme) {
-      supersedeEarlierNavigations()
-      await showSplashPage(contents(), theme)
     },
 
     async reopenBehindSplash({ url, theme, copy, reveal }) {
