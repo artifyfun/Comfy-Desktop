@@ -164,6 +164,151 @@
       </div>
     </div>
   </a-drawer>
+
+  <a-modal
+    :open="previewOpen"
+    title="用当前画布更新方案"
+    :width="680"
+    :footer="null"
+    :mask-closable="!previewApplying"
+    :keyboard="!previewApplying"
+    :closable="!previewApplying"
+    centered
+    @cancel="closePreview"
+  >
+    <div v-if="previewData" class="refresh-preview">
+      <div class="preview-target">
+        <div class="preview-target-row preview-canvas-row">
+          <span class="preview-target-label">读取到的 C 活跃画布</span>
+          <strong class="preview-canvas-name">{{ previewData.canvasName }}</strong>
+        </div>
+        <div class="preview-target-row">
+          <span class="preview-target-label">目标方案</span>
+          <strong>{{ previewData.schemeName }}</strong>
+        </div>
+        <div class="preview-target-row">
+          <span class="preview-target-label">节点数量</span>
+          <strong class="preview-node-change"
+            >{{ previewData.nodeCountBefore }} → {{ previewData.nodeCountAfter }}</strong
+          >
+        </div>
+      </div>
+
+      <div class="preview-summary">
+        <div class="summary-card preserved">
+          <strong>{{ previewData.preserved.length }}</strong>
+          <span>保留匹配参数</span>
+          <small>其中 {{ previewData.selectedPreserved }} 项已选</small>
+        </div>
+        <div class="summary-card added">
+          <strong>{{ previewData.added.length }}</strong>
+          <span>新增候选</span>
+          <small>默认不勾选</small>
+        </div>
+        <div class="summary-card" :class="{ removed: previewData.removed.length > 0 }">
+          <strong>{{ previewData.removed.length }}</strong>
+          <span>移除参数</span>
+          <small v-if="previewData.selectedRemoved > 0"
+            >含 {{ previewData.selectedRemoved }} 项已选</small
+          >
+          <small v-else>没有已选参数丢失</small>
+        </div>
+      </div>
+
+      <div v-if="previewData.selectedRemoved > 0" class="preview-alert">
+        有 {{ previewData.selectedRemoved }} 个已选参数将被移除，它们的显示名、类型和顺序不会保留。
+      </div>
+
+      <div
+        v-if="previewData.removed.length === 0 && previewData.added.length === 0"
+        class="preview-same"
+      >
+        候选参数没有增减。确认后仍会用当前画布刷新方案保存的图、连接和默认值。
+      </div>
+
+      <div class="preview-lists">
+        <section v-if="previewData.removed.length > 0" class="preview-section">
+          <div class="preview-section-title removed">
+            将移除的参数
+            <span>{{ previewData.removed.length }}</span>
+          </div>
+          <div class="preview-list">
+            <div
+              v-for="param in previewData.removed"
+              :key="`removed-${param.id}.${param.key}`"
+              class="preview-item"
+              :class="{ 'is-selected': param.enabled !== false }"
+            >
+              <span class="preview-item-tag" :class="{ danger: param.enabled !== false }">
+                {{ param.enabled !== false ? '已选，将丢失' : '未选' }}
+              </span>
+              <div class="preview-item-info">
+                <span class="preview-item-name">{{ param.description || param.label }}</span>
+                <span class="preview-item-key">节点 #{{ param.id }} · {{ param.key }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section v-if="previewData.added.length > 0" class="preview-section">
+          <div class="preview-section-title added">
+            新增的候选参数
+            <span>{{ previewData.added.length }}</span>
+          </div>
+          <div class="preview-list">
+            <div
+              v-for="param in previewData.added"
+              :key="`added-${param.id}.${param.key}`"
+              class="preview-item"
+            >
+              <span class="preview-item-tag added">新增 · 默认未选</span>
+              <div class="preview-item-info">
+                <span class="preview-item-name">{{ param.label }}</span>
+                <span class="preview-item-key">节点 #{{ param.id }} · {{ param.key }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section v-if="previewData.preserved.length > 0" class="preview-section">
+          <div class="preview-section-title preserved">
+            保留的匹配参数
+            <span>{{ previewData.preserved.length }}</span>
+          </div>
+          <div class="preview-list">
+            <div
+              v-for="param in previewData.preserved"
+              :key="`preserved-${param.id}.${param.key}`"
+              class="preview-item"
+            >
+              <span class="preview-item-tag" :class="{ selected: param.enabled !== false }">
+                {{ param.enabled !== false ? '已选 · 保留配置' : '未选 · 保留关闭' }}
+              </span>
+              <div class="preview-item-info">
+                <span class="preview-item-name">{{ param.description || param.label }}</span>
+                <span class="preview-item-key">节点 #{{ param.id }} · {{ param.key }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <p class="preview-note">
+        确认后会以预览时的画布快照覆盖方案的图、默认值和候选参数；匹配的已选参数保留显示名、类型和顺序。此操作无法撤销。
+      </p>
+      <div class="preview-footer">
+        <a-button :disabled="previewApplying" @click="closePreview">取消，不更新</a-button>
+        <a-button
+          type="primary"
+          :danger="previewData.selectedRemoved > 0"
+          :loading="previewApplying"
+          @click="applyCanvasUpdate"
+        >
+          {{ previewData.selectedRemoved > 0 ? '确认覆盖并移除已选参数' : '确认覆盖方案' }}
+        </a-button>
+      </div>
+    </div>
+  </a-modal>
 </template>
 
 <script setup>
@@ -208,6 +353,9 @@ const saving = ref(false)
 const picking = ref(false)
 const updating = ref(false)
 const opening = ref(false)
+const previewOpen = ref(false)
+const previewData = ref(null)
+const previewApplying = ref(false)
 
 const workflow = computed(
   () => appStore.workflows.find((item) => item.id === props.workflowId) || null,
@@ -425,31 +573,46 @@ async function pickOnCanvas() {
 }
 
 async function updateFromCanvas() {
-  if (!workflow.value || updating.value) return
-  Modal.confirm({
-    title: '用当前画布更新方案',
-    content:
-      '将读取当前 C 画布的工作流和候选参数。已选参数的勾选、显示名和类型会保留，新增的输入默认不选。',
-    okText: '更新方案',
-    cancelText: '取消',
-    onOk: async () => {
-      const saved = await saveDraft({ silent: true })
-      if (!saved) return
-      updating.value = true
-      try {
-        const result = await appStore.refreshWorkflowFromCanvas(workflow.value.id)
-        resetDraft(result.workflow)
-        emit('changed', result.workflow)
-        message.success(
-          `已更新画布内容：保留 ${result.preserved} 个参数，新增 ${result.added} 个候选，移除 ${result.removed} 项`,
-        )
-      } catch (error) {
-        showError(error)
-      } finally {
-        updating.value = false
-      }
-    },
-  })
+  if (!workflow.value || updating.value || previewApplying.value) return
+  const saved = await saveDraft({ silent: true })
+  if (!saved) return
+  updating.value = true
+  try {
+    previewData.value = await appStore.previewWorkflowFromCanvas(workflow.value.id)
+    previewOpen.value = true
+  } catch (error) {
+    showError(error)
+  } finally {
+    updating.value = false
+  }
+}
+
+function closePreview() {
+  if (previewApplying.value) return
+  previewOpen.value = false
+  previewData.value = null
+}
+
+async function applyCanvasUpdate() {
+  if (!workflow.value || !previewData.value || previewApplying.value) return
+  previewApplying.value = true
+  const snapshot = previewData.value
+  try {
+    const result = await appStore.refreshWorkflowFromCanvas(workflow.value.id, snapshot.token)
+    resetDraft(result.workflow)
+    emit('changed', result.workflow)
+    previewOpen.value = false
+    previewData.value = null
+    message.success(
+      `已更新画布内容：保留 ${result.preserved} 个参数，新增 ${result.added} 个候选，移除 ${result.removed} 项`,
+    )
+  } catch (error) {
+    previewOpen.value = false
+    previewData.value = null
+    showError(error)
+  } finally {
+    previewApplying.value = false
+  }
 }
 
 async function openOnCanvas() {
@@ -701,5 +864,222 @@ async function openOnCanvas() {
 .footer-main {
   display: flex;
   gap: 10px;
+}
+
+.refresh-preview {
+  color: rgba(255, 255, 255, 0.88);
+}
+.preview-target {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.preview-target-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+.preview-canvas-row {
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.preview-target-label {
+  width: 144px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.48);
+}
+.preview-canvas-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  color: #f8fafc;
+}
+.preview-node-change {
+  color: #93c5fd;
+}
+.preview-summary {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 14px;
+}
+.summary-card {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.summary-card strong {
+  font-size: 24px;
+  line-height: 1.1;
+  color: rgba(255, 255, 255, 0.68);
+}
+.summary-card.preserved strong {
+  color: #34d399;
+}
+.summary-card.added strong {
+  color: #60a5fa;
+}
+.summary-card.removed strong {
+  color: #f87171;
+}
+.summary-card span {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.summary-card small {
+  margin-top: 3px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.48);
+}
+.preview-alert,
+.preview-same {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.preview-alert {
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.1);
+  color: #fecaca;
+}
+.preview-same {
+  border: 1px solid rgba(96, 165, 250, 0.3);
+  background: rgba(96, 165, 250, 0.08);
+  color: #bfdbfe;
+}
+.preview-lists {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: min(240px, 24vh);
+  margin-top: 14px;
+  padding-right: 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.42) transparent;
+}
+.preview-lists::-webkit-scrollbar {
+  width: 6px;
+}
+.preview-lists::-webkit-scrollbar-track {
+  background: transparent;
+}
+.preview-lists::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.42);
+}
+.preview-section {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.025);
+  flex-shrink: 0;
+}
+.preview-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.045);
+}
+.preview-section-title > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.09);
+  font-size: 11px;
+}
+.preview-section-title.removed {
+  color: #fca5a5;
+}
+.preview-section-title.added {
+  color: #93c5fd;
+}
+.preview-section-title.preserved {
+  color: #86efac;
+}
+.preview-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+.preview-item.is-selected {
+  background: rgba(248, 113, 113, 0.08);
+}
+.preview-item-tag {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.64);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.preview-item-tag.selected {
+  background: rgba(52, 211, 153, 0.14);
+  color: #86efac;
+}
+.preview-item-tag.danger {
+  background: rgba(248, 113, 113, 0.18);
+  color: #fecaca;
+}
+.preview-item-tag.added {
+  background: rgba(96, 165, 250, 0.16);
+  color: #93c5fd;
+}
+.preview-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.preview-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.9);
+}
+.preview-item-key {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.42);
+}
+.preview-note {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.5);
+}
+.preview-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
 }
 </style>

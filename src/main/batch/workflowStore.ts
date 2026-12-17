@@ -141,48 +141,95 @@ export function duplicateWorkflow(id: string): BatchWorkflow | null {
   return copy
 }
 
-export function refreshWorkflowFromCanvas(
-  id: string,
-  extracted: {
-    buildId?: string
-    workflowGraph: Record<string, unknown> | null
-    apiPrompt: BatchWorkflow['apiPrompt']
+export interface WorkflowExtractionSnapshot {
+  buildId?: string
+  workflowGraph: Record<string, unknown> | null
+  apiPrompt: BatchWorkflow['apiPrompt']
+}
+
+export interface WorkflowRefreshPreview {
+  workflowId: string
+  schemeName: string
+  nodeCountBefore: number
+  nodeCountAfter: number
+  added: BatchParam[]
+  removed: BatchParam[]
+  preserved: BatchParam[]
+  selectedPreserved: number
+  selectedRemoved: number
+}
+
+function graphNodeCount(graph: Record<string, unknown> | null): number {
+  const nodes = graph?.nodes
+  return Array.isArray(nodes) ? nodes.length : 0
+}
+
+function carryParamConfig(candidate: BatchParam, previous: BatchParam): BatchParam {
+  return {
+    ...candidate,
+    enabled: previous.enabled,
+    description: previous.description,
+    valueType: previous.valueType,
+    ...(typeof previous.order === 'number' ? { order: previous.order } : {})
   }
-): { workflow: BatchWorkflow; added: number; removed: number; preserved: number } | null {
-  const current = load()
-  const workflow = current.workflows.find((w) => w.id === id)
+}
+
+export function previewWorkflowRefresh(
+  id: string,
+  extracted: WorkflowExtractionSnapshot
+): WorkflowRefreshPreview | null {
+  const workflow = load().workflows.find((w) => w.id === id)
   if (!workflow) return null
   const fresh = extractParams(extracted.apiPrompt)
-  const old = new Map(workflow.params.map((p) => [paramKey(String(p.id), p.key), p]))
+  const old = new Map(workflow.params.map((p) => [paramKey(String(p.id), p.key), p] as const))
   const freshKeys = new Set(fresh.map((p) => paramKey(String(p.id), p.key)))
-  let added = 0
-  let preserved = 0
-  let removed = 0
-  for (const p of fresh) {
-    const previous = old.get(paramKey(String(p.id), p.key))
-    if (previous) preserved += 1
-    else added += 1
-  }
-  for (const p of workflow.params) {
-    if (!freshKeys.has(paramKey(String(p.id), p.key))) removed += 1
-  }
-  workflow.params = fresh.map((candidate) => {
+  const preserved: BatchParam[] = []
+  const added: BatchParam[] = []
+  for (const candidate of fresh) {
     const previous = old.get(paramKey(String(candidate.id), candidate.key))
-    if (!previous) return candidate
-    return {
-      ...candidate,
-      enabled: previous.enabled,
-      description: previous.description,
-      valueType: previous.valueType,
-      ...(typeof previous.order === 'number' ? { order: previous.order } : {})
-    }
+    if (previous) preserved.push(carryParamConfig(candidate, previous))
+    else added.push(candidate)
+  }
+  const removed = workflow.params
+    .filter((param) => !freshKeys.has(paramKey(String(param.id), param.key)))
+    .map((param) => ({ ...param }))
+  return {
+    workflowId: workflow.id,
+    schemeName: workflow.name,
+    nodeCountBefore: graphNodeCount(workflow.workflowGraph),
+    nodeCountAfter: graphNodeCount(extracted.workflowGraph),
+    added,
+    removed,
+    preserved,
+    selectedPreserved: preserved.filter((param) => param.enabled !== false).length,
+    selectedRemoved: removed.filter((param) => param.enabled !== false).length
+  }
+}
+
+export function refreshWorkflowFromCanvas(
+  id: string,
+  extracted: WorkflowExtractionSnapshot
+): { workflow: BatchWorkflow; added: number; removed: number; preserved: number } | null {
+  const preview = previewWorkflowRefresh(id, extracted)
+  if (!preview) return null
+  const workflow = getWorkflow(id)
+  if (!workflow) return null
+  const old = new Map(workflow.params.map((p) => [paramKey(String(p.id), p.key), p] as const))
+  workflow.params = extractParams(extracted.apiPrompt).map((candidate) => {
+    const previous = old.get(paramKey(String(candidate.id), candidate.key))
+    return previous ? carryParamConfig(candidate, previous) : candidate
   })
   workflow.workflowGraph = extracted.workflowGraph
   workflow.apiPrompt = extracted.apiPrompt
   if (extracted.buildId) workflow.buildId = extracted.buildId
   workflow.updatedAt = new Date().toISOString()
   persist()
-  return { workflow, added, removed, preserved }
+  return {
+    workflow,
+    added: preview.added.length,
+    removed: preview.removed.length,
+    preserved: preview.preserved.length
+  }
 }
 
 export function getWorkflow(id: string): BatchWorkflow | null {

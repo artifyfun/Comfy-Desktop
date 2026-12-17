@@ -126,9 +126,19 @@ export const useAppStore = defineStore('app', () => {
     return json.data
   }
 
-  async function refreshWorkflowFromCanvas(id) {
+  async function previewWorkflowFromCanvas(id) {
+    const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/preview-from-canvas`, {
+      method: 'POST',
+    })
+    const json = await readJson(res)
+    return json.data
+  }
+
+  async function refreshWorkflowFromCanvas(id, token) {
     const res = await fetch(`/api/workflows/${encodeURIComponent(id)}/update-from-canvas`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(token ? { token } : {}),
     })
     const json = await readJson(res)
     await refreshWorkflows()
@@ -163,6 +173,7 @@ export const useAppStore = defineStore('app', () => {
     pickWorkflowParams,
     updateWorkflow,
     duplicateWorkflow,
+    previewWorkflowFromCanvas,
     refreshWorkflowFromCanvas,
     deleteWorkflow,
     openInCanvas,

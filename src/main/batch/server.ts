@@ -1,6 +1,7 @@
 import express from 'express'
 import path from 'node:path'
 import type { Server } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { app } from 'electron'
 import { createBatchRouter } from './routes'
 import {
@@ -18,6 +19,7 @@ import {
   getWorkflow,
   listWorkflows,
   mergeSelectedParams,
+  previewWorkflowRefresh,
   refreshWorkflowFromCanvas,
   setActiveWorkflow,
   updateWorkflow
@@ -28,6 +30,23 @@ import { sendWebhookNotification, scheduleSystemShutdown } from './systemActions
 let server: Server | null = null
 let serverOrigin = ''
 let serverPort = 0
+const CANVAS_REFRESH_PREVIEW_TTL_MS = 5 * 60 * 1000
+
+interface PendingCanvasRefresh {
+  workflowId: string
+  extracted: Awaited<ReturnType<typeof extractCurrentWorkflow>>
+  expiresAt: number
+}
+
+const pendingCanvasRefreshes = new Map<string, PendingCanvasRefresh>()
+
+function clearWorkflowPreviews(workflowId: string): void {
+  for (const [token, pending] of pendingCanvasRefreshes) {
+    if (pending.workflowId === workflowId || pending.expiresAt <= Date.now()) {
+      pendingCanvasRefreshes.delete(token)
+    }
+  }
+}
 
 function uiDir(): string {
   return app.isPackaged
@@ -166,13 +185,44 @@ export function createBatchApp(): express.Express {
   )
 
   batchApp.post(
-    '/api/workflows/:id/update-from-canvas',
+    '/api/workflows/:id/preview-from-canvas',
     route(async (req, res) => {
       const workflow = getWorkflow(String(req.params.id))
       if (!workflow) return fail(res, 404, '工作流不存在')
       const extracted = await extractCurrentWorkflow()
+      const preview = previewWorkflowRefresh(workflow.id, extracted)
+      if (!preview) return fail(res, 404, '工作流不存在')
+      clearWorkflowPreviews(workflow.id)
+      const token = randomUUID()
+      pendingCanvasRefreshes.set(token, {
+        workflowId: workflow.id,
+        extracted,
+        expiresAt: Date.now() + CANVAS_REFRESH_PREVIEW_TTL_MS
+      })
+      ok(res, { ...preview, canvasName: extracted.name, token })
+    })
+  )
+
+  batchApp.post(
+    '/api/workflows/:id/update-from-canvas',
+    route(async (req, res) => {
+      const workflow = getWorkflow(String(req.params.id))
+      if (!workflow) return fail(res, 404, '工作流不存在')
+      const body = (req.body || {}) as { token?: unknown }
+      let extracted: Awaited<ReturnType<typeof extractCurrentWorkflow>>
+      if (typeof body.token === 'string' && body.token.length > 0) {
+        const pending = pendingCanvasRefreshes.get(body.token)
+        pendingCanvasRefreshes.delete(body.token)
+        if (!pending || pending.expiresAt <= Date.now() || pending.workflowId !== workflow.id) {
+          return fail(res, 409, '画布更新预览已过期或不属于这个方案，请重新预览')
+        }
+        extracted = pending.extracted
+      } else {
+        extracted = await extractCurrentWorkflow()
+      }
       const refreshed = refreshWorkflowFromCanvas(workflow.id, extracted)
       if (!refreshed) return fail(res, 404, '工作流不存在')
+      clearWorkflowPreviews(workflow.id)
       ok(res, refreshed)
     })
   )

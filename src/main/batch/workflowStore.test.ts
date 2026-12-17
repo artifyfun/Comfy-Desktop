@@ -198,6 +198,83 @@ describe('workflow store', () => {
     ).toBeNull()
   })
 
+  it('previews added, preserved and removed params without changing the saved workflow', async () => {
+    const store = await import('./workflowStore')
+    const oldPrompt = {
+      '3': { class_type: 'KSampler', inputs: { seed: 99, steps: 30 } },
+      '6': { class_type: 'CLIPTextEncode', inputs: { text: 'a dog' } },
+      '8': { class_type: 'Note', inputs: { note: 'hello' } }
+    }
+    const first = store.addWorkflow({
+      name: '保留名称',
+      buildId: 'build-1',
+      workflowGraph: { nodes: [{ id: 3 }, { id: 6 }, { id: 8 }] },
+      apiPrompt: oldPrompt
+    })
+    store.updateWorkflow(first.id, {
+      params: store.extractParams(oldPrompt).map((p) => {
+        if (p.key === 'seed') {
+          return { ...p, enabled: true, description: '随机种子', valueType: 'string', order: 1 }
+        }
+        if (p.key === 'text') return { ...p, enabled: true, description: '提示词', order: 0 }
+        return p
+      })
+    })
+    const workflow = store.getWorkflow(first.id)!
+    const before = JSON.stringify(workflow)
+    const extracted = {
+      buildId: 'build-1',
+      workflowGraph: { nodes: [{ id: 3 }, { id: 9 }] },
+      apiPrompt: {
+        '3': { class_type: 'KSampler', inputs: { seed: 123 } },
+        '9': { class_type: 'CLIPTextEncode', inputs: { text: 'new prompt' } }
+      }
+    }
+    const preview = store.previewWorkflowRefresh(workflow.id, extracted)!
+    expect(preview.schemeName).toBe('保留名称')
+    expect(preview.nodeCountBefore).toBe(3)
+    expect(preview.nodeCountAfter).toBe(2)
+    expect(preview.preserved.map((p) => p.key)).toEqual(['seed'])
+    expect(preview.selectedPreserved).toBe(1)
+    expect(preview.added.map((p) => `${p.id}.${p.key}:${p.enabled}`)).toEqual(['9.text:false'])
+    expect(preview.removed.map((p) => p.key).sort()).toEqual(['note', 'steps', 'text'])
+    expect(preview.selectedRemoved).toBe(1)
+    expect(preview.removed.find((p) => p.key === 'text')).toMatchObject({
+      enabled: true,
+      description: '提示词',
+      order: 0
+    })
+    expect(preview.preserved[0]).toMatchObject({
+      defaultValue: 123,
+      enabled: true,
+      description: '随机种子',
+      valueType: 'string',
+      order: 1
+    })
+    expect(JSON.stringify(store.getWorkflow(workflow.id))).toBe(before)
+    expect(
+      store.previewWorkflowRefresh('missing', {
+        workflowGraph: { nodes: [] },
+        apiPrompt: {}
+      })
+    ).toBeNull()
+
+    const refreshed = store.refreshWorkflowFromCanvas(workflow.id, extracted)!
+    expect(refreshed.added).toBe(1)
+    expect(refreshed.removed).toBe(3)
+    expect(refreshed.preserved).toBe(1)
+    expect(refreshed.workflow.params.map((p) => `${p.id}.${p.key}:${p.enabled}`)).toEqual([
+      '3.seed:true',
+      '9.text:false'
+    ])
+    expect(refreshed.workflow.params[0]).toMatchObject({
+      defaultValue: 123,
+      description: '随机种子',
+      valueType: 'string',
+      order: 1
+    })
+  })
+
   it('loads an empty state when the file is missing or corrupt', async () => {
     const store = await import('./workflowStore')
     expect(store.listWorkflows()).toEqual([])

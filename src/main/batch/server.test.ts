@@ -201,6 +201,88 @@ describe('batch server workflow API', () => {
     expect(params.find((p: { key: string }) => p.key === 'note')?.enabled).toBe(false)
   })
 
+  it('previews removals without saving and applies the exact snapshot after confirmation', async () => {
+    const listed = await request('/api/workflows')
+    const workflow = listed.json.data[0]
+    const previewExtraction = {
+      name: '另一活跃画布',
+      buildId: 'build-1',
+      workflowGraph: { nodes: [{ id: 3 }, { id: 9 }], links: [] },
+      apiPrompt: {
+        '3': { class_type: 'KSampler', inputs: { seed: 123 } },
+        '9': { class_type: 'CLIPTextEncode', inputs: { text: 'brand new' } }
+      }
+    }
+    canvasMocks.extractCurrentWorkflow.mockResolvedValueOnce(previewExtraction)
+    const preview = await request(`/api/workflows/${workflow.id}/preview-from-canvas`, 'POST')
+    expect(preview.status).toBe(200)
+    expect(preview.json.data).toMatchObject({
+      workflowId: workflow.id,
+      schemeName: '猫猫批量',
+      canvasName: '另一活跃画布',
+      nodeCountBefore: 3,
+      nodeCountAfter: 2,
+      selectedPreserved: 1,
+      selectedRemoved: 1
+    })
+    expect(typeof preview.json.data.token).toBe('string')
+    expect(preview.json.data.preserved.map((p: { key: string }) => p.key)).toEqual(['seed'])
+    expect(preview.json.data.preserved[0]).toMatchObject({
+      defaultValue: 123,
+      enabled: true,
+      description: '随机种子',
+      order: 1
+    })
+    expect(
+      preview.json.data.added.map((p: { key: string; enabled: boolean }) => [p.key, p.enabled])
+    ).toEqual([['text', false]])
+    expect(preview.json.data.removed.map((p: { key: string }) => p.key).sort()).toEqual([
+      'note',
+      'steps',
+      'text'
+    ])
+    expect(preview.json.data.removed.find((p: { key: string }) => p.key === 'text')).toMatchObject({
+      enabled: true,
+      description: '提示词'
+    })
+    expect((await request('/api/workflows')).json.data[0]).toEqual(listed.json.data[0])
+
+    canvasMocks.extractCurrentWorkflow.mockResolvedValueOnce({
+      name: '确认前被切换的另一个画布',
+      buildId: 'build-other',
+      workflowGraph: { nodes: [{ id: 77 }] },
+      apiPrompt: { '77': { class_type: 'Note', inputs: { note: 'wrong tab' } } }
+    })
+    const applied = await request(`/api/workflows/${workflow.id}/update-from-canvas`, 'POST', {
+      token: preview.json.data.token
+    })
+    expect(applied.status).toBe(200)
+    expect(applied.json.data).toMatchObject({ preserved: 1, added: 1, removed: 3 })
+    expect(canvasMocks.extractCurrentWorkflow).toHaveBeenCalledTimes(1)
+    expect(applied.json.data.workflow.name).toBe('猫猫批量')
+    expect(applied.json.data.workflow.buildId).toBe('build-1')
+    expect(applied.json.data.workflow.apiPrompt['9'].inputs.text).toBe('brand new')
+    expect(applied.json.data.workflow.apiPrompt['6']).toBeUndefined()
+    expect(
+      applied.json.data.workflow.params.map((p: { id: string; key: string }) => `${p.id}.${p.key}`)
+    ).toEqual(['3.seed', '9.text'])
+    expect(applied.json.data.workflow.params[0]).toMatchObject({
+      defaultValue: 123,
+      enabled: true,
+      description: '随机种子',
+      order: 1
+    })
+    const reused = await request(`/api/workflows/${workflow.id}/update-from-canvas`, 'POST', {
+      token: preview.json.data.token
+    })
+    expect(reused.status).toBe(409)
+    expect(reused.json.message).toContain('重新预览')
+    const invalid = await request(`/api/workflows/${workflow.id}/update-from-canvas`, 'POST', {
+      token: 'not-a-preview'
+    })
+    expect(invalid.status).toBe(409)
+  })
+
   it('duplicates a workflow as a new saved scheme', async () => {
     const listed = await request('/api/workflows')
     const workflow = listed.json.data[0]
@@ -208,7 +290,7 @@ describe('batch server workflow API', () => {
     expect(copied.status).toBe(200)
     expect(copied.json.data.id).not.toBe(workflow.id)
     expect(copied.json.data.name).toBe('猫猫批量 副本')
-    expect(copied.json.data.params).toHaveLength(4)
+    expect(copied.json.data.params).toHaveLength(2)
     expect((await request('/api/workflows')).json.data).toHaveLength(2)
     expect((await request('/api/config', 'POST')).json.data.activeAppId).toBe(copied.json.data.id)
     expect((await request('/api/workflows/missing/duplicate', 'POST')).status).toBe(404)
@@ -250,6 +332,9 @@ describe('batch server workflow API', () => {
     expect((await request('/api/workflows/does-not-exist/update-from-canvas', 'POST')).status).toBe(
       404
     )
+    expect(
+      (await request('/api/workflows/does-not-exist/preview-from-canvas', 'POST')).status
+    ).toBe(404)
   })
 
   it('reports runtime startup failure before a batch starts', async () => {
