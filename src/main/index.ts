@@ -29,6 +29,7 @@ import { disposeAllTerminals } from './lib/terminal'
 import * as updater from './lib/updater'
 import * as settings from './settings'
 import { installAppMenu } from './menu'
+import { openBatchWorkbench } from './batch/window'
 import * as i18n from './lib/i18n'
 import {
   appUpdateReadyMessage,
@@ -275,6 +276,11 @@ function installTranslatedAppMenu(): void {
   installAppMenu(process.platform, undefined, {
     onCheckForUpdates: () => {
       void updater.runCheck('app-menu').catch(() => {})
+    },
+    onOpenBatchWorkbench: () => {
+      void openBatchWorkbench().catch((error: unknown) => {
+        console.error('[batch] failed to open workbench:', error)
+      })
     }
   })
 }
@@ -1194,6 +1200,12 @@ if (!holdsInstanceLockAtStart(draftLinkStartup)) {
     i18n.init(locale)
 
     installTranslatedAppMenu()
+
+    if (process.env['ARTIFY_BATCH_AUTOOPEN'] === '1') {
+      void openBatchWorkbench().catch((error: unknown) => {
+        console.error('[batch] auto-open failed:', error)
+      })
+    }
 
     if (process.platform !== 'darwin') {
       app.on('browser-window-created', (_event, window) => {

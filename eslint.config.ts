@@ -43,7 +43,10 @@ export default defineConfig([
       'node_modules/*',
       '.claude/**',
       '.worktrees/**',
-      'packages/comfyui-desktop-bridge-types/*.d.ts'
+      'packages/comfyui-desktop-bridge-types/*.d.ts',
+      'packages/frontend/**',
+      'src/main/batch/public/**',
+      '.dev-app/**'
     ]
   },
   {

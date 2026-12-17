@@ -17,6 +17,8 @@ files:
 extraResources:
   - from: lib
     to: lib
+  - from: src/main/batch/public
+    to: batch-ui
 asarUnpack:
   - node_modules/7zip-bin/**/*
   - node_modules/node-pty/**/*

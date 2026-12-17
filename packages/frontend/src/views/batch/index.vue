@@ -6,6 +6,8 @@
       <p class="page-description">{{ t('batchModeDescription') }}</p>
     </div>
 
+    <WorkflowBar />
+
     <!-- 主要内容区域 -->
     <div class="main-content">
       <div class="flex justify-end mb-2" style="padding: 24px 0">
@@ -613,9 +615,8 @@
 import { reactive, ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Modal } from 'ant-design-vue'
-import { ComfyUIClient } from '@artifyfun/comfy-ui-client'
 import { useAppStore } from '@/stores/appStore'
-import { genMeta } from '@/utils/genPrompt'
+import WorkflowBar from '@/components/WorkflowBar/index.vue'
 import { t } from '@/utils/i18n'
 import { showError, showSuccess, showInfo, uuidv4, getSeed, debounce } from '@/utils'
 import { deepClone } from '@/utils/common' // 拆分出仓时随本地定义一起被删，提交队列仍要用
@@ -668,15 +669,6 @@ const currentStep = ref(0)
 const jsonEditorRef = ref(null)
 
 const client = ref(null)
-
-const getClient = () => {
-  if (!client.value) {
-    client.value = new ComfyUIClient(appStore.config.comfyHost, state.clientId, {
-      logger: { info: () => {}, warn: () => {}, error: console.error, debug: () => {} },
-    })
-  }
-  return client.value
-}
 
 // 批量数据
 const batchData = ref([])
@@ -935,24 +927,23 @@ async function init() {
   const app = await appStore.getAppById(appStore.config.activeAppId)
   currentApp.value = app
   if (!app) {
-    // activeAppId 失效（应用被删除等）：避免 genMeta(null) 解构抛错导致整页白屏。
-    console.error('当前应用不存在: activeAppId =', appStore.config.activeAppId)
-    showError('currentAppNotFound')
+    state.inputs = []
+    if (appStore.config.activeAppId) {
+      console.error('当前工作流不存在: activeAppId =', appStore.config.activeAppId)
+    }
     return
   }
-  const inputs = genMeta(currentApp.value)
-    .components.children.filter((node) => ['form-item'].includes(node.componentName))
-    .map((node) => {
-      return {
-        id: node.id,
-        key: node.props.key,
-        label: node.props.label,
-        valueType: node.props.valueType || 'undefined',
-        valueMap: null,
-        manualValue: undefined,
-        manualInputValue: '',
-      }
-    })
+  const inputs = (currentApp.value.params || [])
+    .filter((param) => param.enabled !== false)
+    .map((param) => ({
+      id: param.id,
+      key: param.key,
+      label: param.description || param.label || param.key,
+      valueType: param.valueType || 'string',
+      valueMap: null,
+      manualValue: undefined,
+      manualInputValue: '',
+    }))
 
   state.inputs = inputs
   // 加载当前应用的执行记录
@@ -1174,24 +1165,8 @@ function toErrorMessage(err) {
   return String(err)
 }
 
-const getOutputs = async (prompt) => {
-  const client = getClient()
-  try {
-    await client.connect()
-    // comfy-ui-client >= 0.4: getResult() 已移除，等价物 waitForPrompt()
-    const result = await client.waitForPrompt(prompt)
-    client.disconnect() // 0.4+ 同步且幂等
-    return result
-  } catch (error) {
-    console.log(error)
-    client.disconnect()
-    throw error
-  }
-}
-
 function interrupt() {
-  const client = getClient()
-  return client.interrupt()
+  return fetch('/api/comfy/interrupt', { method: 'POST' })
 }
 
 // 执行批量处理
@@ -1217,6 +1192,7 @@ async function executeBatch() {
       autoShutdown: autoShutdownEnabled.value,
       appId: currentApp.value.id,
       appName: currentApp.value.name,
+      comfyOrigin: appStore.config.comfyHost || undefined,
     })
     currentJobId.value = data.jobId
     isExecuting.value = true
@@ -1647,7 +1623,7 @@ async function shutdown() {
 }
 
 async function unloadModel() {
-  const response = await fetch(`${appStore.config.comfyHost}/free`, {
+  const response = await fetch('/api/comfy/free', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

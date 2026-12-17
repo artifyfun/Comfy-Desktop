@@ -8,6 +8,7 @@ export type AppMenuDevOverrides = {
 
 export type AppMenuHandlers = {
   onCheckForUpdates?: () => void
+  onOpenBatchWorkbench?: () => void
 }
 
 export function installAppMenu(
@@ -20,8 +21,21 @@ export function installAppMenu(
       ? devOverrides.toggleEmbeddedDevTools
       : undefined
 
+  const onOpenBatchWorkbench =
+    typeof handlers?.onOpenBatchWorkbench === 'function' ? handlers.onOpenBatchWorkbench : undefined
+  const batchWorkbenchItem: MenuItemConstructorOptions = {
+    label: '批量工作台',
+    accelerator: 'CmdOrCtrl+Shift+B',
+    click: () => {
+      onOpenBatchWorkbench?.()
+    }
+  }
+
   if (platform !== 'darwin') {
-    const viewSubmenu: MenuItemConstructorOptions[] = [{ role: 'togglefullscreen' }]
+    const viewSubmenu: MenuItemConstructorOptions[] = [
+      ...(onOpenBatchWorkbench ? [batchWorkbenchItem, { type: 'separator' as const }] : []),
+      { role: 'togglefullscreen' }
+    ]
     if (routedDevTools) {
       viewSubmenu.push(
         { type: 'separator' },
@@ -91,6 +105,7 @@ export function installAppMenu(
     {
       label: t('appMenu.window'),
       submenu: [
+        ...(onOpenBatchWorkbench ? [batchWorkbenchItem, { type: 'separator' as const }] : []),
         { role: 'minimize' },
         { role: 'zoom' },
         { role: 'togglefullscreen' },
