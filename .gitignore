@@ -47,3 +47,10 @@ __pycache__/
 coverage/
 
 src/main/batch/public/
+
+# Template search sidecar (generated at build time by scripts/build-sidecar.mjs)
+lib/fta-sidecar.pyz
+template-search/.venv/
+template-search/.pytest_cache/
+template-search/dist/
+template-search/*.egg-info/

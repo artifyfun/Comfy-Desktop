@@ -9,6 +9,9 @@ vi.mock('../lib/i18n', () => ({
   ]
 }))
 vi.mock('../lib/safe-file', () => ({ readFileSafeAsync: vi.fn(), writeFileSafeAsync: vi.fn() }))
+vi.mock('node:timers/promises', () => ({
+  setTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+}))
 
 import path from 'path'
 import { CLOUD_CONFIG } from '../cloud/config'
@@ -635,7 +638,7 @@ describe('the dedicated workflow catalog', () => {
     warn.mockRestore()
   })
 
-  it('lists only the workflows marked for Desktop, and leaves out ones that need custom nodes', async () => {
+  it('lists only the workflows marked for Desktop, and leaves out ones the catalog says need custom nodes', async () => {
     serveCatalog({
       desktop: [
         catalogItem({ uid: 'native' }),
@@ -652,7 +655,8 @@ describe('the dedicated workflow catalog', () => {
 
     expect((await listCatalogWorkflows('en')).map(({ id }) => id)).toEqual([
       'native',
-      'not-a-template'
+      'not-a-template',
+      'custom-in-list'
     ])
     expect(catalogRequests().every((url) => url.includes('surface=desktop_starters'))).toBe(true)
   })
@@ -1050,6 +1054,7 @@ describe('the dedicated workflow catalog', () => {
           uid: 'launchable',
           data: {
             min_comfyui_version: 'v0.3.66',
+            works_on_cloud: true,
             website_media: { '$.workflow_files[0].file': '/catalog-media/graph/version' },
             website_media_types: { '$.workflow_files[0].file': 'application/json' },
             compatibility: { website: { type: 'CLOUD', workflow: { cloud: { workflow: prompt } } } }
@@ -1110,7 +1115,28 @@ it('takes the catalog’s own word on whether a workflow runs on Comfy Cloud', a
   ])
 })
 
-it('uses a legacy workflow-version graph and its Cloud share as launch metadata', async () => {
+it('opens a workflow on Comfy Cloud only when the catalog marks it as working there', async () => {
+  const prompt = { '1': { class_type: 'SaveImage', inputs: {} } }
+  mockedFetchJSON.mockResolvedValue({
+    items: [
+      catalogItem({
+        uid: 'unmarked',
+        data: {
+          website_media: { '$.workflow_files[0].file': '/catalog-media/unmarked/v1' },
+          website_media_types: { '$.workflow_files[0].file': 'application/json' },
+          cloud_share_url: 'https://cloud.comfy.org/?share=1785e38f230a',
+          compatibility: { website: { type: 'CLOUD', workflow: { cloud: { workflow: prompt } } } }
+        }
+      })
+    ]
+  })
+
+  expect(await listCatalogWorkflows('en')).toMatchObject([
+    { id: 'unmarked', canOpenLocal: true, canOpenCloud: false }
+  ])
+})
+
+it('uses a legacy workflow-version graph as launch metadata', async () => {
   mockedFetchJSON.mockResolvedValue({
     items: [
       catalogItem({
@@ -1120,7 +1146,7 @@ it('uses a legacy workflow-version graph and its Cloud share as launch metadata'
             '$.workflow_versions[0].download': '/catalog-media/shared-graph/version'
           },
           website_media_types: { '$.workflow_versions[0].download': 'application/json' },
-          cloud_share_url: 'https://cloud.comfy.org/?share=1785e38f230a'
+          works_on_cloud: true
         }
       })
     ]
@@ -1160,23 +1186,30 @@ describe('loading the workflow catalog sooner', () => {
   }
 
   it('waits for Retry-After and retries the refused page without restarting the catalog', async () => {
-    let refusedAt = 0
-    mockedFetchJSON.mockImplementation(async (url) => {
-      if (isTemplateIndexRequest(url)) return templateIndex()
-      if (!new URL(url).searchParams.has('cursor')) {
-        return { items: [catalogItem({ uid: 'first' })], has_more: true, next_cursor: 'p2' }
-      }
-      if (refusedAt === 0) {
-        refusedAt = Date.now()
-        throw Object.assign(new Error('HTTP 503'), { status: 503, retryAfter: '1' })
-      }
-      expect(Date.now() - refusedAt).toBeGreaterThanOrEqual(1000)
-      return { items: [catalogItem({ uid: 'second' })] }
-    })
+    vi.useFakeTimers()
+    try {
+      mockedFetchJSON.mockImplementation(async (url) => {
+        if (isTemplateIndexRequest(url)) return templateIndex()
+        if (!new URL(url).searchParams.has('cursor')) {
+          return { items: [catalogItem({ uid: 'first' })], has_more: true, next_cursor: 'p2' }
+        }
+        if (pageRequestsBy('p2') === 1) {
+          throw Object.assign(new Error('HTTP 503'), { status: 503, retryAfter: '1' })
+        }
+        return { items: [catalogItem({ uid: 'second' })] }
+      })
 
-    expect((await listCatalogWorkflows('en')).map(({ id }) => id)).toEqual(['first', 'second'])
-    expect(pageRequestsBy(null)).toBe(1)
-    expect(pageRequestsBy('p2')).toBe(2)
+      const loading = listCatalogWorkflows('en')
+      await vi.advanceTimersByTimeAsync(999)
+      expect(pageRequestsBy('p2')).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pageRequestsBy('p2')).toBe(2)
+      expect((await loading).map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(pageRequestsBy(null)).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('tries a busy page only once more before returning an error', async () => {
@@ -1543,6 +1576,35 @@ describe('the workflow catalog saved on disk', () => {
     warn.mockRestore()
   })
 
+  it('keeps the Cloud tick in the saved list, so a workflow ticked only for Cloud still opens there after a restart', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const tickedOnly = catalogItem({
+      uid: 'ticked',
+      data: {
+        works_on_cloud: undefined,
+        available_surfaces: ['desktop_starters', 'cloud_templates'],
+        website_media: { '$.workflow_files[0].file': '/catalog-media/graph/version' },
+        website_media_types: { '$.workflow_files[0].file': 'application/json' }
+      }
+    })
+    mockedFetchJSON.mockImplementation(async (url) => {
+      if (isTemplateIndexRequest(url)) throw new Error('HTTP 503')
+      return { items: [tickedOnly] }
+    })
+
+    expect(
+      (await listCatalogWorkflows('en')).map(({ id, canOpenCloud }) => [id, canOpenCloud])
+    ).toEqual([['ticked', true]])
+    const saved = await savedItems()
+
+    _resetCatalogWorkflowsForTest()
+    serveSavedFile(JSON.stringify(saved))
+    expect(
+      (await savedCatalogWorkflows('en'))?.map(({ id, canOpenCloud }) => [id, canOpenCloud])
+    ).toEqual([['ticked', true]])
+    warn.mockRestore()
+  })
+
   it('keeps a checked list saved by a language change while an unchecked load is still fetching', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let finishFirstPage: () => void = () => {}
@@ -1553,19 +1615,13 @@ describe('the workflow catalog saved on disk', () => {
     mockedFetchJSON.mockImplementation(async (url) => {
       if (isTemplateIndexRequest(url)) {
         if (!templatesReadable) throw new Error('HTTP 503')
-        return templateIndex([
-          UPSCALE_TEMPLATE,
-          { name: 'video_ltx_i2v', title: 'LTX: Image to Video', requiresCustomNodes: ['kjnodes'] }
-        ])
+        return templateIndex([UPSCALE_TEMPLATE])
       }
       if (!templatesReadable) await firstPage
       return {
         items: [
           catalogItem({ uid: 'native' }),
-          catalogItem({
-            uid: 'needs-nodes',
-            data: { title: 'LTX: Image to Video', template_name: 'video_ltx_i2v' }
-          })
+          catalogItem({ uid: 'other', data: { title: 'LTX: Image to Video' } })
         ]
       }
     })
@@ -1573,17 +1629,22 @@ describe('the workflow catalog saved on disk', () => {
     const englishLoad = listCatalogWorkflows('en')
     await vi.waitFor(() => expect(catalogRequests()).toHaveLength(1))
     templatesReadable = true
-    expect((await listCatalogWorkflows('zh-CN')).map(({ id }) => id)).toEqual(['native'])
+    expect((await listCatalogWorkflows('zh-CN')).map(({ id }) => id)).toEqual(['native', 'other'])
     await vi.waitFor(() => expect(mockedWriteSaved).toHaveBeenCalledOnce())
 
     finishFirstPage()
-    expect((await englishLoad).map(({ id }) => id)).toEqual(['native', 'needs-nodes'])
+    expect((await englishLoad).map(({ id }) => id)).toEqual(['native', 'other'])
     await new Promise((resolve) => setImmediate(resolve))
 
     expect(mockedWriteSaved).toHaveBeenCalledOnce()
-    const saved = (await savedItems()) as { items: { uid: string }[] }
-    expect(saved.items.map(({ uid }) => uid)).toEqual(['native'])
-    expect((await savedCatalogWorkflows('en'))?.map(({ id }) => id)).toEqual(['native'])
+    const saved = (await savedItems()) as {
+      items: { uid: string; data: { template_index?: unknown } }[]
+    }
+    expect(saved.items.map(({ uid }) => uid)).toEqual(['native', 'other'])
+    expect(
+      saved.items[0]?.data.template_index,
+      'the checked list keeps its template facts'
+    ).toBeDefined()
     warn.mockRestore()
   })
 

@@ -22,6 +22,7 @@ import {
   findMergeBase,
   revParseRef,
   hasTrackedChanges,
+  hasUnpushedCommits,
   commitPresence,
   findMergeBaseOrNone,
   fetchTags,
@@ -250,6 +251,9 @@ describe('hasTrackedChanges', () => {
       expect(args).toEqual([
         '-c',
         'safe.directory=*',
+        '-c',
+        'core.fsmonitor=',
+        '--no-optional-locks',
         'status',
         '--porcelain',
         '--untracked-files=no'
@@ -856,6 +860,17 @@ describe('pygit2 fallback', () => {
     })
   })
 
+  describe('hasUnpushedCommits', () => {
+    it.each([
+      ['a commit the script prints', 'abc123\n', true],
+      ['no output', '', false]
+    ])('reads %s', async (_label, stdout, expected) => {
+      mockExecFile((_cmd, _args, _opts, cb) => cb(null, stdout, ''))
+      expect(await hasUnpushedCommits('/repo')).toBe(expected)
+      expect(expectPygit2Call()).toEqual(['unpushed-commits', '/repo'])
+    })
+  })
+
   describe('findMergeBaseOrNone', () => {
     it.each([
       [5, null],
@@ -1092,7 +1107,7 @@ describe('system git fallback on pygit2 auth failure', () => {
       ])
       await gitClone('https://github.com/test/repo', '/dest', () => {})
       expect(emitSpy).toHaveBeenCalledWith(
-        'comfy.desktop.git.system_fallback',
+        'comfy.platform.git.system_fallback',
         expect.objectContaining({ op: 'clone' })
       )
     })
@@ -1102,7 +1117,7 @@ describe('system git fallback on pygit2 auth failure', () => {
       mockSpawnSequence([{ exitCode: 0, stderr: 'Cloning...\n' }])
       await gitClone('https://github.com/test/repo', '/dest', () => {})
       expect(emitSpy).not.toHaveBeenCalledWith(
-        'comfy.desktop.git.system_fallback',
+        'comfy.platform.git.system_fallback',
         expect.anything()
       )
     })

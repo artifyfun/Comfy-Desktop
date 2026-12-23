@@ -1,3 +1,4 @@
+import { EVENTS } from '@comfyorg/desktop-host-contract/src/shared/telemetryEvents'
 import {
   path,
   fs,
@@ -118,7 +119,7 @@ import {
 } from '../../agentRequirementsLaunch'
 import type { PrefetchRequest } from '../../agentRequirementsLaunch'
 import { startAgentPrefetch } from '../../agentPrefetch'
-import { agentClientContext } from '../../agentClientContext'
+import { launchContext } from '../../agentClientContext'
 import {
   FRONTEND_PACKAGE,
   createAgentStartWatcher,
@@ -140,7 +141,12 @@ import {
   trackSpawn,
   type PriorProcessOutcome
 } from '../../comfyProcessRecord'
-import { identifyDbLockHolder, isDbLockFailure, type DbLockHolder } from '../../comfyDbLock'
+import {
+  clearUpdateLeftover,
+  identifyDbLockHolder,
+  isDbLockFailure,
+  type DbLockHolder
+} from '../../comfyDbLock'
 import { isNewerAssetDbFailure, parseAssetsStartupFailure } from '../../assetsStartupFailure'
 import {
   installationIdOf,
@@ -212,7 +218,8 @@ function withCloudDeployment(url: string | undefined, deploymentId: unknown): st
 export function desktopFeatureFlags(inst: InstallationRecord): Record<string, string> {
   const flags: Record<string, string> = {
     show_signin_button: 'true',
-    supports_terminal: 'false'
+    supports_terminal: 'false',
+    local_mcp_connect: 'true'
   }
   if (inst.sourceId === 'standalone' && settings.telemetryConsent() === true) {
     flags.enable_telemetry = 'true'
@@ -220,9 +227,9 @@ export function desktopFeatureFlags(inst: InstallationRecord): Record<string, st
   return flags
 }
 
-async function launchClientContext(): ReturnType<typeof agentClientContext> {
+async function launchClientContext(): ReturnType<typeof launchContext> {
   try {
-    return await agentClientContext(settings.telemetryConsent() === true, getAppVersion())
+    return await launchContext(settings.telemetryConsent() === true, getAppVersion())
   } catch {
     return undefined
   }
@@ -403,7 +410,7 @@ export function recordCampaignEnrolments(
       continue
     }
     try {
-      telemetry.emit('comfy.desktop.core_beta.enrolled', {
+      telemetry.emit(EVENTS.CORE_BETA.ENROLLED, {
         key,
         arg: grant.arg,
         epoch,
@@ -445,7 +452,7 @@ export function emitCoreBetaTelemetry(input: {
   )
   const active = campaign.applied.filter(({ key, grant }) => !unrecorded.has(`${key}:${grant.arg}`))
   if (input.appliedArgs.length > 0 || input.droppedUnsupported.length > 0) {
-    telemetry.emit('comfy.desktop.core_beta.applied', {
+    telemetry.emit(EVENTS.CORE_BETA.APPLIED, {
       args: [...input.appliedArgs],
       core_version: input.coreVersion,
       core_commit: input.coreCommit,
@@ -461,12 +468,12 @@ export function emitCoreBetaTelemetry(input: {
       campaign.misses
         .filter((miss) => miss.member === member)
         .map(({ key, arg, reason }) => `${key}:${arg}:${reason}`)
-    telemetry.emit('comfy.desktop.core_beta.campaign_missed', {
+    telemetry.emit(EVENTS.CORE_BETA.CAMPAIGN_MISSED, {
       idle: misses(true),
       enrol_refused: misses(false)
     })
   }
-  telemetry.emit('comfy.desktop.core_beta.opt_state', { opted_in: input.optedIn })
+  telemetry.emit(EVENTS.CORE_BETA.OPT_STATE, { opted_in: input.optedIn })
 }
 
 const overrideRecording = new Map<string, Promise<void>>()
@@ -720,7 +727,7 @@ export function writeLog(stream: WriteStream, text: string): void {
 }
 
 export function emitPriorProcessFound(installationId: string, prior: PriorProcessOutcome): void {
-  telemetry.capture('comfy.desktop.comfyui.prior_process_found', {
+  telemetry.capture(EVENTS.COMFYUI.PRIOR_PROCESS_FOUND, {
     installation_id: installationId,
     action: prior.action,
     proof: prior.proof,
@@ -909,8 +916,8 @@ export function attachLaunchStreams(
     const text = chunk.toString('utf-8')
     writeLog(logStream, text)
     sendOutput(text)
-    execTap.ingest(text, 'stdout')
     hwTap.ingest(text, 'stdout')
+    execTap.ingest(text, 'stdout')
     assetsTap.ingest(text, 'stdout')
     agentTap.ingest(text, 'stdout')
     agentStartWatch?.ingest(text, 'stdout')
@@ -924,8 +931,8 @@ export function attachLaunchStreams(
     if (stderrBuf.length > 16 * 1024) stderrBuf = stderrBuf.slice(-(16 * 1024))
     writeLog(logStream, text)
     sendOutput(text)
-    execTap.ingest(text, 'stderr')
     hwTap.ingest(text, 'stderr')
+    execTap.ingest(text, 'stderr')
     assetsTap.ingest(text, 'stderr')
     agentTap.ingest(text, 'stderr')
     agentStartWatch?.ingest(text, 'stderr')
@@ -983,7 +990,7 @@ export async function handleLaunch(ctx: ActionContext): Promise<ActionResult> {
         sessionId,
         `[launch] Performance Test refused: also running ${others.map((other) => other.sessionId).join(', ')}\n`
       )
-      telemetry.emit('comfy.desktop.performance_test.refused', {
+      telemetry.emit(EVENTS.PERFORMANCE_TEST.REFUSED, {
         installation_id: installationId,
         other_count: others.length
       })
@@ -1142,27 +1149,24 @@ async function runLaunch(
     assetsTap: ReturnType<typeof createAssetsTap>
     agentTap: ReturnType<typeof createAgentTap>
     tracker: LaunchProgressTracker
+    flushTelemetry: () => void
   }> {
     const logStream = await openLogStream(inst.installPath)
     const coreBetaFlags = coreBeta.applied.map((grant) => grant.arg)
     try {
+      const context = {
+        installationId,
+        variant: (inst.variant as string | undefined) ?? null,
+        release: (inst.release as string | undefined) ?? null,
+        coreBetaFlags,
+        coreCommit,
+        coreVersionLabel: coreVersionLabel(),
+        sessionKind
+      }
+      const hwTap = createHardwareTap({ ...context, systemGpuModel })
       const execTap = createExecutionTap({
-        installationId,
-        variant: (inst.variant as string | undefined) ?? null,
-        release: (inst.release as string | undefined) ?? null,
-        coreBetaFlags,
-        coreCommit,
-        coreVersionLabel: coreVersionLabel(),
-        sessionKind
-      })
-      const hwTap = createHardwareTap({
-        installationId,
-        variant: (inst.variant as string | undefined) ?? null,
-        release: (inst.release as string | undefined) ?? null,
-        coreBetaFlags,
-        coreCommit,
-        coreVersionLabel: coreVersionLabel(),
-        sessionKind
+        ...context,
+        getFailureGpuContext: hwTap.getFailureGpuContext
       })
       const assetsTap = createAssetsTapSafe({
         installationId,
@@ -1178,7 +1182,12 @@ async function runLaunch(
         coreBetaFlags
       })
       const tracker = await armLaunchTracker()
-      return { logStream, execTap, hwTap, assetsTap, agentTap, tracker }
+      const flushTelemetry = (): void => {
+        hwTap.flushSummary()
+        execTap.flushSummary()
+        assetsTap.flushSummary()
+      }
+      return { logStream, execTap, hwTap, assetsTap, agentTap, tracker, flushTelemetry }
     } catch (err) {
       logStream.end()
       throw err
@@ -1689,18 +1698,17 @@ async function runLaunch(
     return { ok: false, message: i18n.t('errors.executableNotFound', { cmd: launchCmd.cmd ?? '' }) }
   }
 
-  const clientContext = await launchClientContext()
+  const { agent, systemGpuModel } = (await launchClientContext()) ?? {}
 
   if (launchCmd.skipPortWait) {
     const sendOutput = makeSendOutput(sender, sessionId)
-    const launchEnv = buildLaunchEnv(inst, undefined, clientContext)
+    const launchEnv = buildLaunchEnv(inst, undefined, agent)
 
-    const { logStream, execTap, hwTap, assetsTap, agentTap, tracker } = await guardLaunchSetup(
-      () => {
+    const { logStream, execTap, hwTap, assetsTap, agentTap, tracker, flushTelemetry } =
+      await guardLaunchSetup(() => {
         _markLaunching(sessionId, inst.name)
         return acquireLaunchResources()
-      }
-    )
+      })
     if (abort.signal.aborted) {
       logStream.end()
       _clearLaunchingFailed(sessionId)
@@ -1752,11 +1760,7 @@ async function runLaunch(
         coreBetaArgs: betaLabelledGrants(coreBeta).map(toBetaArgView),
         launchFolders: launchFoldersOf(inst, launchCmd),
         getAcceleratorInfo: () => hwTap.getAcceleratorInfo(),
-        flushTelemetry: () => {
-          execTap.flushSummary()
-          hwTap.flushSummary()
-          assetsTap.flushSummary()
-        }
+        flushTelemetry
       },
       Date.now() - launchStartedAt,
       undefined,
@@ -1767,9 +1771,7 @@ async function runLaunch(
       logStream.end()
       const crashed = _runningSessions.has(sessionId) && isCrashedExit(code, signal)
       const lastStderr = lastNLines(getStderr(), 100)
-      execTap.flushSummary()
-      hwTap.flushSummary()
-      assetsTap.flushSummary()
+      flushTelemetry()
       const crashDiagnosis = crashed ? await diagnoseCrash(code) : {}
       _removeSession(sessionId)
       const exitedPayload = {
@@ -1781,9 +1783,10 @@ async function runLaunch(
         lastStderr,
         ...crashDiagnosis
       }
-      telemetry.emit('comfy.desktop.comfyui.exited', {
+      telemetry.emit(EVENTS.COMFYUI.EXITED, {
         installation_id: installationId,
         crashed,
+        ...(crashed && hwTap.getFailureGpuContext()),
         exit_code: code ?? null,
         session_kind: sessionKind,
         last_stderr: lastStderr ?? null,
@@ -1986,17 +1989,18 @@ async function runLaunch(
   if (abort.signal.aborted) return { ok: false, cancelled: true }
 
   const sessionPath = createSessionPath()
-  const launchEnv = buildLaunchEnv(inst, sessionPath, clientContext)
+  const launchEnv = buildLaunchEnv(inst, sessionPath, agent)
   const sendOutput = makeSendOutput(sender, sessionId)
 
-  const { logStream, execTap, hwTap, assetsTap, agentTap, tracker } = await guardLaunchSetup(
-    () => {
-      _reservePort(launchCmd.port!, inst.name)
-      _markLaunching(sessionId, inst.name)
-      return acquireLaunchResources()
-    },
-    { port: launchCmd.port! }
-  )
+  const { logStream, execTap, hwTap, assetsTap, agentTap, tracker, flushTelemetry } =
+    await guardLaunchSetup(
+      () => {
+        _reservePort(launchCmd.port!, inst.name)
+        _markLaunching(sessionId, inst.name)
+        return acquireLaunchResources()
+      },
+      { port: launchCmd.port! }
+    )
 
   const bootId = randomUUID()
 
@@ -2005,6 +2009,7 @@ async function runLaunch(
     getStderr: () => string
     lastOutputAt: () => number
   }> {
+    execTap.flushPendingErrors()
     hwTap.beginBoot()
     assetsTap.flushSummary()
     assetsTap.beginBoot()
@@ -2046,6 +2051,7 @@ async function runLaunch(
   let portRetries = 0
   let rebootRetries = 0
   let assetsRetries = 0
+  let dbLockRetries = 0
 
   const tryLaunch = async (): Promise<
     | { ok: true; proc: ChildProcess; getStderr: () => string }
@@ -2075,7 +2081,7 @@ async function runLaunch(
       sender.send('comfy-output', { installationId: sessionId, text: `> ${cmdLine}\n\n` })
     }
     appendLog(sessionId, `> ${cmdLine}\n\n`)
-    telemetry.capture('comfy.desktop.comfyui.boot_started', {
+    telemetry.capture(EVENTS.COMFYUI.BOOT_STARTED, {
       installation_id: installationId,
       boot_id: bootId,
       variant: (inst.variant as string | undefined) ?? null,
@@ -2083,6 +2089,7 @@ async function runLaunch(
       port_retry_count: portRetries,
       reboot_retry_count: rebootRetries,
       assets_retry_count: assetsRetries,
+      db_lock_retry_count: dbLockRetries,
       port: launchCmd.port ?? null,
       port_bumped_from: portBumpedFrom
     })
@@ -2168,6 +2175,30 @@ async function runLaunch(
       const failureStderr = spawned.getStderr()
       if (
         stopped.exited &&
+        exitedDuringStartup &&
+        dbLockRetries === 0 &&
+        (parseAssetsStartupFailure(failureStderr)?.kind === 'in_use' ||
+          (launchCmd.args!.includes('--enable-assets') && isDbLockFailure(failureStderr)))
+      ) {
+        const leftover = await clearUpdateLeftover({
+          sessionKey: sessionId,
+          installationId,
+          installPath: inst.installPath,
+          cwd: launchCmd.cwd!,
+          args: launchCmd.args!
+        })
+        if (leftover.cleared && !abort.signal.aborted) {
+          dbLockRetries++
+          const record =
+            `[launch] stopped ComfyUI pid ${leftover.holder?.pid} left running by the Desktop ` +
+            `update; it still held this installation's database\n`
+          writeLog(logStream, record)
+          sendOutput(`\n${record}\n`)
+          return tryLaunch()
+        }
+      }
+      if (
+        stopped.exited &&
         mentionsBusyPort(failureStderr) &&
         portConflictMode === 'auto' &&
         !portIsExplicit &&
@@ -2229,15 +2260,17 @@ async function runLaunch(
       boot_id: bootId,
       variant: (inst.variant as string | undefined) ?? null,
       ...bootCohort(),
+      ...hwTap.getFailureGpuContext(),
       failed_phase: failedPhase,
       ...buildErrorFields(errorSource),
       error_tail: tail,
       exit_code: launchResult.exitCode ?? null,
       signal: launchResult.signal ?? null,
-      retry_count: portRetries + rebootRetries + assetsRetries,
+      retry_count: portRetries + rebootRetries + assetsRetries + dbLockRetries,
       port_retry_count: portRetries,
       reboot_retry_count: rebootRetries,
       assets_retry_count: assetsRetries,
+      db_lock_retry_count: dbLockRetries,
       assets_startup_failure: assetsFailure?.kind ?? null
     }
     if (dbLocked) {
@@ -2255,7 +2288,7 @@ async function runLaunch(
             `[launch] ComfyUI could not start: another process holds this installation's ` +
               `database lock (${describeLockHolder(holder)})\n`
           )
-          telemetry.emit('comfy.desktop.comfyui.boot_failed', {
+          telemetry.emit(EVENTS.COMFYUI.BOOT_FAILED, {
             ...bootFailed,
             error_class: 'comfyui_db_locked',
             lock_holder_pid: holder?.pid ?? null,
@@ -2267,7 +2300,7 @@ async function runLaunch(
           })
         })
     } else {
-      telemetry.emit('comfy.desktop.comfyui.boot_failed', bootFailed)
+      telemetry.emit(EVENTS.COMFYUI.BOOT_FAILED, bootFailed)
     }
     if (dbLocked) {
       return { ok: false, message: i18n.t('errors.comfyDbLocked') }
@@ -2311,17 +2344,13 @@ async function runLaunch(
       coreBetaArgs: betaLabelledGrants(coreBeta).map(toBetaArgView),
       launchFolders: launchFoldersOf(inst, launchCmd),
       getAcceleratorInfo: () => hwTap.getAcceleratorInfo(),
-      flushTelemetry: () => {
-        execTap.flushSummary()
-        hwTap.flushSummary()
-        assetsTap.flushSummary()
-      }
+      flushTelemetry
     },
     bootTimeMs,
     { portRetries, rebootRetries },
     installationId
   )
-  telemetry.emit('comfy.desktop.comfyui.boot_completed', {
+  telemetry.emit(EVENTS.COMFYUI.BOOT_COMPLETED, {
     installation_id: installationId,
     boot_id: bootId,
     variant: (inst.variant as string | undefined) ?? null,
@@ -2329,7 +2358,8 @@ async function runLaunch(
     boot_time_ms: bootTimeMs,
     port_retry_count: portRetries,
     reboot_retry_count: rebootRetries,
-    assets_retry_count: assetsRetries
+    assets_retry_count: assetsRetries,
+    db_lock_retry_count: dbLockRetries
   })
   writePortLock(launchCmd.port!, { pid: proc.pid!, installationName: inst.name })
 
@@ -2364,9 +2394,7 @@ async function runLaunch(
       }
       const abandonRelaunch = (): void => {
         logStream.end()
-        execTap.flushSummary()
-        hwTap.flushSummary()
-        assetsTap.flushSummary()
+        flushTelemetry()
         _removeSession(sessionId)
         _clearLaunchingFailed(sessionId)
         clearBetaActivationClaim(installationId)
@@ -2518,9 +2546,7 @@ async function runLaunch(
       logStream.end()
       const crashed = _runningSessions.has(sessionId) && isCrashedExit(code, signal)
       const lastStderr = lastNLines(currentGetStderr(), 100)
-      execTap.flushSummary()
-      hwTap.flushSummary()
-      assetsTap.flushSummary()
+      flushTelemetry()
       _removeSession(sessionId, crashed)
       const crashDiagnosis = crashed ? await diagnoseCrash(code) : {}
       const exitedPayload = {
@@ -2532,9 +2558,10 @@ async function runLaunch(
         lastStderr,
         ...crashDiagnosis
       }
-      telemetry.emit('comfy.desktop.comfyui.exited', {
+      telemetry.emit(EVENTS.COMFYUI.EXITED, {
         installation_id: installationId,
         crashed,
+        ...(crashed && hwTap.getFailureGpuContext()),
         exit_code: code ?? null,
         session_kind: sessionKind,
         last_stderr: lastStderr ?? null,

@@ -1,3 +1,4 @@
+import { EVENTS } from '@comfyorg/desktop-host-contract/src/shared/telemetryEvents'
 import { ipcMain, shell, dialog, BrowserWindow } from 'electron'
 import type { WebContentsView } from 'electron'
 import { createWebContentsView } from '../lib/webContentsViewLifetime'
@@ -37,6 +38,7 @@ import * as settings from '../settings'
 import { defaultInstallDir } from '../lib/paths'
 import { convertLevelToZoomPercent } from '../lib/zoom'
 import { getAppLogDir } from '../lib/appLog'
+import { handleBridge } from '../lib/ipc/comfyBridge'
 import { tryOpenExternalUrl } from '../lib/openExternal'
 import {
   openPath as openPathHelper,
@@ -419,7 +421,8 @@ function ensurePopupBackdrop(parent: BrowserWindow): PopupBackdropEntry {
     webPreferences: {
       contextIsolation: false,
       nodeIntegration: true,
-      sandbox: false
+      sandbox: false,
+      focusOnNavigation: false
     }
   })
   view.setBackgroundColor('#00000000')
@@ -570,7 +573,7 @@ export function buildTitlePopupMenuItems(entry: ComfyWindowEntry): TitlePopupMen
     { id: 'exit-window', label: 'Close window', labelKey: 'fileMenu.exitWindow' },
     {
       id: 'close-all-windows',
-      label: 'Quit Comfy Desktop',
+      label: 'Quit Comfy',
       labelKey: 'fileMenu.exitAllWindows'
     }
   )
@@ -727,6 +730,7 @@ function ensureTitlePopup(parent: BrowserWindow): TitlePopupEntry {
     onDestroyed: () => {
       const cur = titlePopupsByParent.get(parent.id)
       if (cur && cur.view === view) {
+        view.hide()
         titlePopupsByParent.delete(parent.id)
       }
       titlePopupsByWebContents.delete(view.popupWebContentsId)
@@ -1388,7 +1392,7 @@ export function activateTitlePopupMenuItem(
   id: string,
   bindings: TitlePopupHostBindings
 ): void {
-  mainTelemetry.emit('comfy.desktop.title_menu.item_clicked', {
+  mainTelemetry.emit(EVENTS.TITLE_MENU.ITEM_CLICKED, {
     item_id: id,
     menu_kind: entry.kind,
     parent_entry_id: entry.parentEntryId
@@ -1592,7 +1596,7 @@ export function registerTitlePopupIpc(bindings: TitlePopupHostBindings): void {
 
   ipcMain.handle('comfy-window:build-storage-snapshot', () => buildPickerStorageSlice())
 
-  ipcMain.handle('desktop2-open-terminal', (event): boolean => {
+  handleBridge('desktop2-open-terminal', false, (event): boolean => {
     const parentEntry = findEntryByComfySender(event.sender)
     if (!isLocalInstall(parentEntry)) return false
     void openInstancePickerForHost(parentEntry, parentEntry.installationId, 'console')

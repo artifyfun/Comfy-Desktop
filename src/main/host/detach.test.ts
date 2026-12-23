@@ -70,6 +70,8 @@ vi.mock('../settings', async (importOriginal) => {
   }
 })
 
+import { trackUnfinishedShares } from '../devplatform/unfinishedShares'
+import * as ipc from '../lib/ipc'
 import { _beginLaunch, _endLaunch, _runningSessions, type SessionInfo } from '../lib/ipc/shared'
 import {
   comfyWindows,
@@ -287,7 +289,7 @@ describe('closing the last Desktop window while an app uses a ComfyUI Desktop st
     await confirmAndCloseHostWindow(win as unknown as Electron.BrowserWindow)
 
     expect(mocks.asked.map((asked) => asked.spec.message)).toEqual([
-      'Close this window? This stops ComfyUI and quits Comfy Desktop.'
+      'Close this window? This stops ComfyUI and quits Comfy.'
     ])
     expect(mocks.asked[0]?.spec.confirmStyle, 'closing deletes nothing, so it is white').toBe(
       'primary'
@@ -307,10 +309,29 @@ describe('closing the last Desktop window while an app uses a ComfyUI Desktop st
 
     expect(mocks.asked[0]?.spec).toMatchObject({
       title: zh.fileMenu.exitWindow,
-      message: zh.closeWindow.messageStopsAndQuits,
+      message: '要关闭此窗口吗？这将停止 ComfyUI 并退出 Comfy。',
       confirmLabel: zh.fileMenu.exitWindow,
       cancelLabel: zh.common.cancel
     })
+  })
+
+  it('names an unfinished share in the same question, and Cancel keeps the window', async () => {
+    mocks.appsBuildRunning = false
+    mocks.confirmBeforeClosing = false
+    mocks.agrees = false
+    trackUnfinishedShares(() => [{ id: 'studio', name: 'Studio', stopsWithPanel: null }])
+    onTestFinished(() => trackUnfinishedShares(() => []))
+    const win = openDashboard()
+
+    await confirmAndCloseHostWindow(win as unknown as Electron.BrowserWindow)
+
+    expect(mocks.asked).toHaveLength(1)
+    expect(mocks.asked[0]?.spec).toMatchObject({
+      title: 'Close anyway?',
+      message: "Studio hasn't finished sharing. Closing stops it. This quits Comfy.",
+      confirmLabel: 'Close'
+    })
+    expect(win.closed).toBe(false)
   })
 
   it('stops that ComfyUI and closes once the person agrees', async () => {
@@ -382,7 +403,7 @@ describe('closing a window while ComfyUI runs on this computer', () => {
     await confirmAndCloseHostWindow(win as unknown as Electron.BrowserWindow)
 
     expect(mocks.asked.map((asked) => asked.spec.message)).toEqual([
-      'Close this window? This stops ComfyUI and quits Comfy Desktop.'
+      'Close this window? This stops ComfyUI and quits Comfy.'
     ])
     expect(mocks.stopAppsBuilds).toHaveBeenCalledTimes(1)
     expect(win.closed).toBe(true)
@@ -425,7 +446,7 @@ describe('closing a window while ComfyUI runs on this computer', () => {
         await confirmAndCloseHostWindow(win as unknown as Electron.BrowserWindow)
 
         expect(mocks.asked.map((asked) => asked.spec.message)).toEqual([
-          'Close this window? This stops ComfyUI and quits Comfy Desktop.'
+          'Close this window? This stops ComfyUI and quits Comfy.'
         ])
         expect(win.closed).toBe(false)
       }
@@ -468,6 +489,30 @@ describe('quitting while a ComfyUI runs with no window', () => {
     } as SessionInfo)
   })
 
+  it('translates the untitled build and all three detail groups when quitting', async () => {
+    mocks.locale = 'zh'
+    const details = vi.spyOn(ipc, 'getActiveDetails').mockResolvedValue([
+      { type: 'operation', name: 'Studio' },
+      { type: 'download', name: 'model.safetensors' }
+    ])
+    onTestFinished(() => {
+      details.mockRestore()
+      mocks.locale = 'en'
+    })
+    const entry = makeEntry(makeWindow())
+    entry.installationId = 'studio'
+    entry.sourceCategory = 'local'
+    comfyWindows.set(entry.windowKey, entry)
+
+    await confirmAndCloseAllHostWindows(null, vi.fn())
+
+    expect(mocks.asked[0]?.spec.details).toEqual([
+      { label: zh.quitDesktop.openBuilds, items: [zh.quitDesktop.untitled] },
+      { label: zh.quitDesktop.operations, items: ['Studio'] },
+      { label: zh.quitDesktop.downloads, items: ['model.safetensors'] }
+    ])
+  })
+
   it('with keepComfyRunningWhenWindowCloses off, quits without asking, as only windows are counted', async () => {
     const entry = makeEntry(makeWindow())
     comfyWindows.set(entry.windowKey, entry)
@@ -492,9 +537,9 @@ describe('quitting while a ComfyUI runs with no window', () => {
       await confirmAndCloseAllHostWindows(null, performQuit)
 
       expect(mocks.asked.map((asked) => asked.spec.message)).toEqual([
-        'Quit Comfy Desktop? This will close the running ComfyUI build.'
+        'Quit Comfy? This will close the running ComfyUI build.'
       ])
-      expect(mocks.asked[0]?.spec.title).toBe('Quit Comfy Desktop')
+      expect(mocks.asked[0]?.spec.title).toBe('Quit Comfy')
       expect(mocks.asked[0]?.spec.details?.[0]?.label).toBe('Open builds')
       expect(mocks.asked[0]?.spec.details?.[0]?.items).toEqual(['Studio'])
       expect(mocks.asked[0]?.spec.confirmStyle, 'Quit deletes nothing, so it is white').toBe(
@@ -514,8 +559,8 @@ describe('quitting while a ComfyUI runs with no window', () => {
       await confirmAndCloseAllHostWindows(null, vi.fn())
 
       expect(mocks.asked[0]?.spec).toMatchObject({
-        title: zh.fileMenu.exitAllWindows,
-        message: zh.quitDesktop.messageOne,
+        title: '退出 Comfy',
+        message: '要退出 Comfy 吗？这将关闭正在运行的 ComfyUI 构建。',
         confirmLabel: zh.settings.closeQuitConfirm,
         cancelLabel: zh.common.cancel
       })

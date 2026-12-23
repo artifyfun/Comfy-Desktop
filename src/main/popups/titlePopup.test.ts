@@ -145,11 +145,14 @@ describe('opening Downloads for a disk space warning', () => {
       },
       popup: { setBounds, webContents: { isDestroyed: () => false, send } }
     }
+    let destroyPopup: (() => void) | undefined
     let closeParent: (() => void) | undefined
     const constructor = vi.spyOn(embedded, 'EmbeddedPopupView').mockImplementation(
       class {
         constructor(opts: embedded.EmbeddedPopupViewOpts) {
           closeParent = opts.onParentClosed
+          destroyPopup = opts.onDestroyed
+          Object.assign(popup, { hide: opts.onHide })
           return popup
         }
       } as unknown as typeof embedded.EmbeddedPopupView
@@ -186,6 +189,8 @@ describe('opening Downloads for a disk space warning', () => {
       row.needsDiskSpace = true
       downloads.downloadEvents.emit('disk-space-required', row.id)
       expect(show).toHaveBeenCalledTimes(2)
+      destroyPopup?.()
+      expect(send).toHaveBeenCalledWith('comfy-titlebar:menu-closed', { menu: 'downloads' })
     } finally {
       closeParent?.()
       constructor.mockRestore()
@@ -260,7 +265,7 @@ describe('buildTitlePopupMenuItems', () => {
       'Desktop settings',
       'Reset zoom (144%)',
       'Close window',
-      'Quit Comfy Desktop'
+      'Quit Comfy'
     ])
   })
 
@@ -353,7 +358,7 @@ describe('buildTitlePopupMenuItems', () => {
     expect(items.find((i) => i.id === 'reset-zoom')).toBeUndefined()
   })
 
-  it('places Performance Tests first and Quit Comfy Desktop last in a build window', () => {
+  it('places Performance Tests first and Quit Comfy last in a build window', () => {
     const items = buildTitlePopupMenuItems(makeEntry({ installationId: 'inst-1' }))
     const ids = items.map((i) => i.id ?? null)
     expect(ids[0]).toBe('performance-test')
@@ -1193,10 +1198,12 @@ describe('desktop2-open-terminal', () => {
     const call = vi
       .mocked(ipcMain.handle)
       .mock.calls.findLast(([name]) => name === 'desktop2-open-terminal')
-    const sender = {}
+    const senderFrame = { url: 'https://remote.example/', processId: 1, routingId: 2 }
+    const sender = { mainFrame: senderFrame }
     const windowKey = nextWindowKey()
     comfyWindows.set(windowKey, {
       windowKey,
+      comfyUrl: senderFrame.url,
       installationId: 'inst-remote',
       sourceCategory: 'remote',
       comfyView: { webContents: sender },
@@ -1204,7 +1211,7 @@ describe('desktop2-open-terminal', () => {
       window: { isDestroyed: () => true }
     } as unknown as ComfyWindowEntry)
 
-    expect(call![1]({ sender } as never)).toBe(false)
+    expect(call![1]({ sender, senderFrame } as never)).toBe(false)
     expect(getInstancePickerInstalls).not.toHaveBeenCalled()
   })
 
@@ -1215,10 +1222,12 @@ describe('desktop2-open-terminal', () => {
     const call = vi
       .mocked(ipcMain.handle)
       .mock.calls.findLast(([name]) => name === 'desktop2-open-terminal')
-    const sender = {}
+    const senderFrame = { url: 'http://127.0.0.1:8188/', processId: 1, routingId: 2 }
+    const sender = { mainFrame: senderFrame }
     const windowKey = nextWindowKey()
     comfyWindows.set(windowKey, {
       windowKey,
+      comfyUrl: senderFrame.url,
       installationId: 'inst-local-terminal',
       sourceCategory: 'local',
       comfyView: { webContents: sender },
@@ -1226,7 +1235,7 @@ describe('desktop2-open-terminal', () => {
       window: { isDestroyed: () => true }
     } as unknown as ComfyWindowEntry)
 
-    expect(call![1]({ sender } as never)).toBe(true)
+    expect(call![1]({ sender, senderFrame } as never)).toBe(true)
     expect(getInstancePickerInstalls).toHaveBeenCalledOnce()
   })
 })

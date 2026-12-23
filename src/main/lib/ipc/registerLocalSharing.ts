@@ -1,0 +1,371 @@
+import { randomUUID } from 'node:crypto'
+import { ipcMain } from 'electron'
+import type { IpcMainInvokeEvent, WebContents } from 'electron'
+import type {
+  LocalPublicationOptions,
+  LocalShareJob,
+  LocalShareLimit,
+  LocalShareRequest,
+  LocalShareStartResult
+} from '@comfyorg/desktop-host-contract/src/types/localSharing'
+import { isPanelSender } from '../../host/registry'
+import { getBuilderClient, getCloudSession, getDeployClient } from '../../devplatform/session'
+import { localModelName } from '../../devplatform/buildContents'
+import { modelPickerOptions } from '../../devplatform/deployModels'
+import {
+  publicationApi,
+  publicationOptions,
+  validPublication
+} from '../../devplatform/sharePublication'
+import { abandonedDrafts } from '../../devplatform/shareNames'
+import { localShareJob } from '../../devplatform/shareJob'
+import type { ShareScan } from '../../devplatform/shareJob'
+import { trackUnfinishedShares } from '../../devplatform/unfinishedShares'
+import { listOccupants, makeRoom, shareLimits } from '../../devplatform/shareRoom'
+import { cloudAuthEvents } from '../cloudAuthEvents'
+import { captureState } from '../snapshots/store'
+import { buildUploadEnvelope } from './shared'
+import type { InstallationRecord } from '../../installations'
+
+type Reviewed = {
+  id: string
+  installation: InstallationRecord
+  scan: ShareScan
+  current: () => Promise<void>
+}
+
+type SharingJob = {
+  state: LocalShareJob
+  task: ReturnType<typeof localShareJob>
+  control?: { sender: WebContents }
+}
+
+const MAX_REMOVALS = 1000
+const LIMITS: ReadonlySet<unknown> = new Set<LocalShareLimit>(['builds', 'versions', 'deployments'])
+
+function limitOf(value: unknown): LocalShareLimit {
+  if (!LIMITS.has(value)) throw new Error('Unknown sharing limit.')
+  return value as LocalShareLimit
+}
+
+function idOf(value: unknown): string {
+  if (typeof value !== 'string' || !/^[\w-]{1,128}$/.test(value))
+    throw new Error('Unknown sharing item.')
+  return value
+}
+
+function isFinished({ phase, limit }: LocalShareJob): boolean {
+  return phase === 'done' || (phase === 'failed' && !limit)
+}
+
+function validNames(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((name) => typeof name === 'string') &&
+    new Set(value).size === value.length
+  )
+}
+
+export function registerLocalSharing() {
+  const session = getCloudSession()
+  const panels = new Map<WebContents, ReturnType<typeof createPanel>>()
+  const jobs = new Map<string, SharingJob>()
+  const drafts = abandonedDrafts()
+  let generation = session.currentAuthGeneration()
+  let workspace = session.status().workspaceId
+
+  function syncSession() {
+    const status = session.status()
+    const { signedIn, workspaceId } = status
+    const current = session.currentAuthGeneration()
+    if (!signedIn || current !== generation || workspaceId !== workspace) {
+      for (const panel of panels.values()) panel.close()
+      for (const { state, task } of jobs.values()) if (state.limit) task.cancel()
+      jobs.clear()
+      drafts.forget()
+      generation = current
+      workspace = workspaceId
+    }
+    return status
+  }
+  cloudAuthEvents.on('changed', syncSession)
+  trackUnfinishedShares(() =>
+    Array.from(jobs.values())
+      .filter(({ state }) => !isFinished(state))
+      .map(({ state, control }) => ({
+        id: state.id,
+        name: state.name,
+        stopsWithPanel: control?.sender ?? null
+      }))
+  )
+
+  function notify(job: SharingJob, ...versionDeletedJobId: [string?]) {
+    if (job.control) panels.get(job.control.sender)?.notify(...versionDeletedJobId)
+    else {
+      for (const panel of panels.values()) panel.notify(...versionDeletedJobId)
+    }
+  }
+
+  function createPanel(event: IpcMainInvokeEvent, workspaceId: string) {
+    const { sender, senderFrame } = event
+    let closed = false
+    let reviewed: Reviewed | undefined
+    let publication: LocalPublicationOptions | undefined
+    function active() {
+      const status = session.status()
+      return (
+        !closed &&
+        !sender.isDestroyed() &&
+        sender.mainFrame === senderFrame &&
+        isPanelSender(sender) &&
+        session.currentAuthGeneration() === generation &&
+        status.signedIn &&
+        status.workspaceId === workspaceId
+      )
+    }
+    function assertActive() {
+      if (!active()) throw new Error('The workspace changed.')
+    }
+    async function whileActive<T>(answer: Promise<T>): Promise<T> {
+      const value = await answer
+      assertActive()
+      return value
+    }
+    function close() {
+      closed = true
+      reviewed = undefined
+      for (const [id, job] of jobs) {
+        if (job.control?.sender !== sender) continue
+        job.task.cancel()
+        jobs.delete(id)
+      }
+      panels.delete(sender)
+      sender.removeListener('destroyed', close)
+      sender.removeListener('did-start-loading', close)
+    }
+    sender.once('destroyed', close)
+    sender.once('did-start-loading', close)
+    function visible({ control }: SharingJob) {
+      return !control || control.sender === sender
+    }
+    function job(id: unknown) {
+      const found = typeof id === 'string' ? jobs.get(id) : undefined
+      if (found?.control?.sender !== sender) throw new Error('Unknown sharing job.')
+      return found.task
+    }
+    return {
+      active,
+      close,
+      job,
+      notify(...versionDeletedJobId: [string?]) {
+        if (active()) sender.send('comfybuilder:shareChanged', ...versionDeletedJobId)
+      },
+      remember(installation: InstallationRecord, scan: ShareScan, current: () => Promise<void>) {
+        reviewed = { id: randomUUID(), installation, scan, current }
+        return reviewed.id
+      },
+      async options() {
+        try {
+          const signal = AbortSignal.timeout(15000)
+          const lookup = await getBuilderClient().modelLookups(signal)
+          if (!active()) return null
+          const api = publicationApi(lookup.currentToken, signal)
+          publication = await api
+            .catalog()
+            .then(publicationOptions)
+            .catch(() => ({ gpus: [] }))
+          return active()
+            ? { searchAvailable: lookup.searchAvailable?.() === true, publication }
+            : null
+        } catch {
+          return null
+        }
+      },
+      list: () =>
+        Array.from(jobs.values())
+          .filter(visible)
+          .map(({ state }) => state),
+      cancel(id: string) {
+        const entry = jobs.get(id)
+        if (!entry) throw new Error('Unknown sharing job.')
+        if (entry.control) job(id).cancel()
+        else if (entry.state.phase !== 'failed')
+          throw new Error('The draft can no longer be canceled.')
+        else entry.task.cancel()
+        jobs.delete(id)
+        if (!entry.control) notify(entry)
+      },
+      async takenNames() {
+        const sharing = Array.from(jobs.values(), ({ state }) => state)
+          .filter(({ phase, limit }) => limit || (phase !== 'failed' && phase !== 'done'))
+          .map(({ name }) => name)
+        const saved = await whileActive(drafts.takenNames(getBuilderClient(), getDeployClient()))
+        return [...saved, ...sharing]
+      },
+      limits: () => whileActive(shareLimits(getBuilderClient(), getDeployClient())),
+      occupants: (limit: unknown) =>
+        whileActive(listOccupants(limitOf(limit), getBuilderClient(), getDeployClient())),
+      remove(limit: unknown, id: unknown, deploymentIds: unknown) {
+        if (!Array.isArray(deploymentIds) || deploymentIds.length > MAX_REMOVALS)
+          throw new Error('Unknown sharing item.')
+        return makeRoom(
+          limitOf(limit),
+          idOf(id),
+          deploymentIds.map(idOf),
+          getBuilderClient(),
+          getDeployClient(),
+          assertActive
+        )
+      },
+      resume(id: unknown) {
+        const entry = typeof id === 'string' ? jobs.get(id) : undefined
+        if (!entry || !visible(entry)) throw new Error('Unknown sharing job.')
+        entry.task.resume()
+      },
+      start(request: LocalShareRequest): LocalShareStartResult {
+        const selection = reviewed
+        if (
+          !selection ||
+          !request ||
+          selection.id !== request.reviewId ||
+          request.installationId !== selection.installation.id ||
+          typeof request.name !== 'string' ||
+          !request.name.trim() ||
+          request.name.trim().length > 200 ||
+          (request.publication !== undefined &&
+            !validPublication(request.publication, publication)) ||
+          !validNames(request.removedNodes) ||
+          !validNames(request.removedModels)
+        )
+          throw new Error('Review the local build again.')
+        const { installation, scan } = selection
+        const removed = new Set(request.removedModels)
+        const unsupported = modelPickerOptions(scan.inventory.models).find(
+          (model) => model.unsupported && !removed.has(localModelName(model))
+        )
+        if (unsupported) return { error: 'unsupported-model', name: localModelName(unsupported) }
+        for (const [key, entry] of jobs) {
+          const { state } = entry
+          const finished = state.phase === 'done' || state.phase === 'failed'
+          if (finished && !visible(entry)) continue
+          const sameBuild = state.installationId === request.installationId
+          if (finished && (sameBuild || (jobs.size >= 12 && !state.limit))) {
+            entry.task.cancel()
+            jobs.delete(key)
+            notify(entry)
+          } else if (!finished && sameBuild) throw new Error('Already sharing this build.')
+        }
+        if (jobs.size >= 12) return { error: 'queue-full' }
+        reviewed = undefined
+        const current = async () => {
+          await selection.current()
+          assertActive()
+        }
+        const auth = session.currentAuthGeneration()
+        const sessionCurrent = () =>
+          session.currentAuthGeneration() === auth &&
+          session.status().signedIn &&
+          session.status().workspaceId === workspaceId
+        const task = localShareJob(
+          request,
+          scan,
+          workspaceId,
+          current,
+          (state) => {
+            const entry = jobs.get(state.id)
+            if (!entry) return
+            entry.state = state
+            if (state.steps.some((step) => step.id === 'build' && step.state === 'running'))
+              delete entry.control
+            notify(entry)
+          },
+          sessionCurrent,
+          () => {
+            const { id } = task.state()
+            const entry = jobs.get(id)
+            task.cancel()
+            jobs.delete(id)
+            if (entry) notify(entry, id)
+          },
+          (buildId, versionRefused) => {
+            if (!sessionCurrent()) return
+            drafts.remember(buildId)
+            if (versionRefused)
+              drafts
+                .deleteEmpty(buildId, getBuilderClient(), sessionCurrent)
+                .catch((error: unknown) => {
+                  console.warn('Could not delete the empty build of a canceled share', error)
+                })
+          }
+        )
+        jobs.set(task.state().id, { state: task.state(), task, control: { sender } })
+        void task.run(getBuilderClient(), async () => {
+          const snapshot = await captureState(installation.installPath, installation, {
+            coreDir: scan.coreDir,
+            customNodeRoot: scan.customNodeRoot
+          })
+          return buildUploadEnvelope(
+            installation.name,
+            [
+              {
+                filename: 'snapshot.json',
+                snapshot: {
+                  ...snapshot,
+                  version: 2,
+                  createdAt: new Date().toISOString(),
+                  trigger: 'manual',
+                  label: null
+                }
+              }
+            ],
+            scan.inventory
+          )
+        })
+        return task.state()
+      }
+    }
+  }
+  function panel(event: IpcMainInvokeEvent) {
+    const { sender, senderFrame } = event
+    const { signedIn, workspaceId } = syncSession()
+    if (
+      !senderFrame ||
+      sender.mainFrame !== senderFrame ||
+      !isPanelSender(sender) ||
+      !signedIn ||
+      !workspaceId
+    )
+      throw new Error('Invalid sharing request.')
+    const existing = panels.get(sender)
+    if (existing?.active()) return existing
+    existing?.close()
+    const created = createPanel(event, workspaceId)
+    panels.set(sender, created)
+    return created
+  }
+
+  ipcMain.handle('comfybuilder:shareOptions', (event) => panel(event).options())
+  ipcMain.handle('comfybuilder:shareStart', (event, request: LocalShareRequest) =>
+    panel(event).start(request)
+  )
+  ipcMain.handle('comfybuilder:shareList', (event) => panel(event).list())
+  ipcMain.handle('comfybuilder:shareTakenNames', (event) => panel(event).takenNames())
+  ipcMain.handle('comfybuilder:shareCancel', (event, id: string) => panel(event).cancel(id))
+  ipcMain.handle('comfybuilder:shareSkipSearch', (event, id: unknown) =>
+    panel(event).job(id).skipSearch()
+  )
+  ipcMain.handle('comfybuilder:shareApprove', (event, id: unknown, names: unknown) =>
+    panel(event).job(id).approve(names)
+  )
+  ipcMain.handle('comfybuilder:shareLimits', (event) => panel(event).limits())
+  ipcMain.handle('comfybuilder:shareOccupants', (event, limit: unknown) =>
+    panel(event).occupants(limit)
+  )
+  ipcMain.handle(
+    'comfybuilder:shareRemove',
+    (event, limit: unknown, id: unknown, deploymentIds: unknown) =>
+      panel(event).remove(limit, id, deploymentIds)
+  )
+  ipcMain.handle('comfybuilder:shareResume', (event, id: unknown) => panel(event).resume(id))
+  return panel
+}

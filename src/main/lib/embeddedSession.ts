@@ -1,3 +1,4 @@
+import { EVENTS } from '@comfyorg/desktop-host-contract/src/shared/telemetryEvents'
 import type { WebContents, WebFrameMain } from 'electron'
 
 import { canMintWorkspaceTokens, identityOf } from '../cloud/claims'
@@ -20,7 +21,7 @@ import * as mainTelemetry from './telemetry'
 import { isCloudHandoffUrl } from './trustedCloudUrl'
 import { getViewWorkspaceGrants } from './viewWorkspaceGrants'
 
-export const VIEW_SIGN_IN_REQUIRED_EVENT = 'comfy.desktop.auth.view_sign_in_required'
+export const VIEW_SIGN_IN_REQUIRED_EVENT = EVENTS.AUTH.VIEW_SIGN_IN_REQUIRED
 
 export const EMBEDDED_SESSION_CHANNELS = {
   getState: 'desktop2-auth:get-state',
@@ -196,14 +197,23 @@ export async function cloudOriginForSender(event: EmbeddedSessionSender): Promis
   return new URL(CLOUD_CONFIG.issuer).origin
 }
 
+function rejectedTokenOf(options: unknown): string | undefined {
+  if (typeof options !== 'object' || options === null) return undefined
+  const { rejectedToken } = options as { rejectedToken?: unknown }
+  return typeof rejectedToken === 'string' && rejectedToken !== '' ? rejectedToken : undefined
+}
+
 export async function workspaceTokenForSender(
   event: EmbeddedSessionSender,
-  workspaceId: unknown
+  workspaceId: unknown,
+  options?: unknown
 ): Promise<string | null> {
   if (typeof workspaceId !== 'string' || workspaceId === '') return null
   const gate = gateForSender(event)
   if (!gate) return null
-  return getViewWorkspaceGrants().tokenFor(event.sender, workspaceId, gate)
+  return getViewWorkspaceGrants().tokenFor(event.sender, workspaceId, gate, {
+    rejectedToken: rejectedTokenOf(options)
+  })
 }
 
 export async function partnerNodeTokenForSender(

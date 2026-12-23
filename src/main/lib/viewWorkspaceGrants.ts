@@ -1,3 +1,4 @@
+import { EVENTS } from '@comfyorg/desktop-host-contract/src/shared/telemetryEvents'
 import type { WebContents } from 'electron'
 
 import { canMintWorkspaceTokens, grantFamilyOf, subjectOf } from '../cloud/claims'
@@ -22,11 +23,11 @@ const PARTNER_NODE_RENEW_BEFORE_MS = 60 * 60_000
 const PARTNER_NODE_RETRY_MS = 60_000
 const PARTNER_NODE_MAX_RETRY_MS = 5 * 60_000
 
-export const VIEW_TOKEN_MINTED_EVENT = 'comfy.desktop.auth.view_token_minted'
-export const VIEW_TOKEN_MINT_FAILED_EVENT = 'comfy.desktop.auth.view_token_mint_failed'
-export const PARTNER_NODE_TOKEN_ISSUED_EVENT = 'comfy.desktop.auth.partner_node_token_issued'
-export const PARTNER_NODE_TOKEN_FAILED_EVENT = 'comfy.desktop.auth.partner_node_token_failed'
-export const VIEW_TOKEN_REFUSED_EVENT = 'comfy.desktop.auth.view_token_refused'
+export const VIEW_TOKEN_MINTED_EVENT = EVENTS.AUTH.VIEW_TOKEN_MINTED
+export const VIEW_TOKEN_MINT_FAILED_EVENT = EVENTS.AUTH.VIEW_TOKEN_MINT_FAILED
+export const PARTNER_NODE_TOKEN_ISSUED_EVENT = EVENTS.AUTH.PARTNER_NODE_TOKEN_ISSUED
+export const PARTNER_NODE_TOKEN_FAILED_EVENT = EVENTS.AUTH.PARTNER_NODE_TOKEN_FAILED
+export const VIEW_TOKEN_REFUSED_EVENT = EVENTS.AUTH.VIEW_TOKEN_REFUSED
 
 type IssuedToken = Extract<WorkspaceTokenMint, { kind: 'minted' }>
 
@@ -174,8 +175,15 @@ export class ViewWorkspaceGrants {
     this.minting = new Map()
   }
 
-  tokenFor(view: WebContents, workspaceId: string, gate: Gate = OPEN): Promise<string | null> {
-    return this.handOut(view, workspaceId, gate, (fence) => this.workspaceToken(workspaceId, fence))
+  tokenFor(
+    view: WebContents,
+    workspaceId: string,
+    gate: Gate = OPEN,
+    { rejectedToken }: { rejectedToken?: string } = {}
+  ): Promise<string | null> {
+    return this.handOut(view, workspaceId, gate, (fence) =>
+      this.workspaceToken(workspaceId, fence, rejectedToken)
+    )
   }
 
   partnerNodeTokenFor(
@@ -244,7 +252,11 @@ export class ViewWorkspaceGrants {
     )
   }
 
-  private async workspaceToken(workspaceId: string, fence: MintFence): Promise<HeldToken | null> {
+  private async workspaceToken(
+    workspaceId: string,
+    fence: MintFence,
+    rejectedToken?: string
+  ): Promise<HeldToken | null> {
     const accessToken = await this.session.getGrantAccessToken()
     if (!this.isCurrent(fence) || !accessToken) return null
     const subject = subjectOf(accessToken)
@@ -252,7 +264,8 @@ export class ViewWorkspaceGrants {
     if (!canMintWorkspaceTokens(accessToken)) return null
     const key = mintKey(subject, workspaceId)
     const cached = this.minted.get(key)
-    if (cached && cached.expiresAt - MINT_REFRESH_SKEW_MS > Date.now())
+    if (cached && cached.token === rejectedToken) this.minted.delete(key)
+    else if (cached && cached.expiresAt - MINT_REFRESH_SKEW_MS > Date.now())
       return { token: cached.token, subject }
 
     const allowed = await this.session.isWorkspaceMintAllowed(workspaceId)

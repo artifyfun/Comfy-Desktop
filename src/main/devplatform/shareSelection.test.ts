@@ -1,0 +1,757 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterEach, expect, it, vi } from 'vitest'
+import os from 'node:os'
+import type { LocalPublication } from '@comfyorg/desktop-host-contract/src/types/localSharing'
+import { ComfyBuilderApiError } from '../comfybuilder/client'
+import type { SnapshotUploadEnvelope } from '../lib/snapshots/types'
+import { nodeIdentity } from './buildContents'
+import { localShareJob } from './shareJob'
+import { prepareLocalShare } from './shareSelection'
+
+vi.mock('../lib/paths', () => ({ dataDir: () => os.tmpdir() }))
+vi.mock('../settings', () => ({ get: () => undefined, defaults: {} }))
+vi.mock('node:timers/promises', () => ({ setTimeout: vi.fn(async () => {}) }))
+
+function setup() {
+  const models = ['vae', 'loras'].map((folder) => ({ folder, name: 'one.pt', size: 3 }))
+  const snapshot: SnapshotUploadEnvelope = {
+    type: 'comfyui-desktop-2-snapshot',
+    version: 3,
+    installationName: 'Original',
+    exportedAt: '',
+    models,
+    modelsTruncated: false,
+    snapshots: [
+      {
+        version: 2,
+        createdAt: '',
+        trigger: 'manual',
+        label: null,
+        comfyui: { ref: 'v1', commit: null, releaseTag: 'v1', variant: '' },
+        pythonVersion: '3.12',
+        pipPackages: { wheel: '0.44' },
+        customNodes: ['kept', 'removed', 'disabled'].map((dirName) => ({
+          id: dirName,
+          type: 'git',
+          dirName,
+          enabled: dirName !== 'disabled'
+        }))
+      }
+    ]
+  }
+  const item = (name: string, type: string) => ({ name, type, sizeBytes: 3, lastUsedDaysAgo: null })
+  const preview = {
+    installationId: 'install',
+    nodeIdentities: new Map(
+      snapshot.snapshots[0]!.customNodes.map((node) => [node.dirName, nodeIdentity(node)])
+    ),
+    contents: {
+      comfyuiVersion: 'v1',
+      baseSizeBytes: 10,
+      nodes: ['kept', 'removed'].map((name) => item(name, 'git')),
+      models: [item('loras/one.pt', 'loras'), item('vae/one.pt', 'vae')]
+    }
+  }
+  const request = {
+    kind: 'share' as const,
+    installationId: 'install',
+    name: 'Edited',
+    runsOnCloud: false,
+    targetOs: ['windows'],
+    removedModels: ['vae/one.pt'],
+    removedNodes: ['removed']
+  }
+  const jobs = {
+    matchNames: vi.fn(async () => []),
+    matchHashes: vi.fn(async (): Promise<{ id: string; sourceUri: string }[]> => []),
+    progress: vi.fn(),
+    onNode: vi.fn(),
+    onCheck: vi.fn(),
+    checkFile: vi.fn(async () => {}),
+    read: vi.fn(async function* () {
+      yield Uint8Array.of(0, 1, 2)
+    }),
+    approve: vi.fn(async () => ({
+      action: 'continue' as const,
+      uploadIds: ['1']
+    })),
+    createBlob: vi.fn(async () => ({ blobId: 'reuse', deduplicated: true })),
+    upload: vi.fn(),
+    search: vi.fn(),
+    saveDraft: vi.fn(async (_snapshot: SnapshotUploadEnvelope, _models: unknown[]) => ({
+      workspaceId: 'workspace',
+      buildId: 'draft',
+      editUrl: ''
+    }))
+  }
+  const run = () =>
+    prepareLocalShare(preview, snapshot, request, jobs, new AbortController().signal)
+  return { request, snapshot, jobs, run, preview }
+}
+
+it('honors folder-qualified exclusions, saved packages and a share without a Cloud deployment', async () => {
+  const { run, jobs } = setup()
+  await run()
+  expect(jobs.read).toHaveBeenCalledExactlyOnceWith('1', expect.any(AbortSignal))
+  expect(jobs.upload).not.toHaveBeenCalled()
+  const [saved, models] = jobs.saveDraft.mock.calls[0]!
+  expect(saved.installationName).toBe('Edited')
+  expect(saved.snapshots[0]).toMatchObject({
+    pythonVersion: '3.12',
+    pipPackages: { wheel: '0.44' },
+    customNodes: [{ dirName: 'kept' }]
+  })
+  expect(models).toEqual([{ type: 'loras', filename: 'one.pt', blobId: 'reuse' }])
+})
+
+it('stops before lookup when the installation, reviewed list or size changes', async () => {
+  const { run, jobs, snapshot, request } = setup()
+  request.installationId = 'different'
+  await expect(run()).rejects.toThrow()
+  request.installationId = 'install'
+  snapshot.models[0]!.size++
+  await expect(run()).rejects.toThrow()
+  snapshot.models.push({ folder: 'vae', name: 'new.pt', size: 3 })
+  await expect(run()).rejects.toThrow()
+  expect(jobs.matchNames).not.toHaveBeenCalled()
+  expect(jobs.saveDraft).not.toHaveBeenCalled()
+})
+
+it.each([
+  { type: 'cnr' },
+  { id: 'other' },
+  { version: '2.0' },
+  { commit: 'abcd' },
+  { url: 'https://example.org/other' }
+])('rejects a node changed under the reviewed directory name (%j)', async (change) => {
+  const { run, jobs, snapshot } = setup()
+  Object.assign(snapshot.snapshots[0]!.customNodes[0]!, change)
+  await expect(run()).rejects.toThrow('The build changed. Review it again.')
+  expect(jobs.matchNames).not.toHaveBeenCalled()
+  expect(jobs.saveDraft).not.toHaveBeenCalled()
+})
+
+it('saves the selected nodes when an excluded node changes commit', async () => {
+  const { run, jobs, snapshot } = setup()
+  snapshot.snapshots[0]!.customNodes[1]!.commit = 'abcd'
+  await run()
+  const [saved] = jobs.saveDraft.mock.calls[0]!
+  expect(saved.snapshots[0]!.customNodes.map((node) => node.dirName)).toEqual(['kept'])
+})
+
+it('shows only enabled, selected packs and verified model outcomes', async () => {
+  const { jobs, run } = setup()
+  await run()
+  expect(jobs.onNode.mock.calls).toEqual([['kept', 'git']])
+  expect(jobs.onCheck.mock.calls).toEqual([
+    [{ pass: 'catalog', name: 'loras/one.pt', result: 'unknown', settled: false }],
+    [{ pass: 'fingerprint', name: 'loras/one.pt', result: 'unknown', settled: true }]
+  ])
+})
+
+function searchingRun(
+  search: (signal: AbortSignal) => Promise<void>,
+  skip = new AbortController()
+) {
+  const { jobs, request, snapshot, preview } = setup()
+  jobs.approve.mockResolvedValue({ action: 'continue', uploadIds: [] })
+  jobs.search.mockImplementation(async (_names: string[], signal: AbortSignal) => search(signal))
+  const running = prepareLocalShare(
+    preview,
+    snapshot,
+    request,
+    { ...jobs, searchAvailable: () => true, skipSearch: skip.signal },
+    new AbortController().signal
+  )
+  return { jobs, running, skip }
+}
+
+it('settles a miss only after the online search has checked it', async () => {
+  const { jobs, running } = searchingRun(async () => {})
+  jobs.matchHashes
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ id: '1', sourceUri: 'hf://found' }])
+  await running
+  expect(jobs.onCheck.mock.calls).toEqual([
+    [{ pass: 'catalog', name: 'loras/one.pt', result: 'unknown', settled: false }],
+    [{ pass: 'fingerprint', name: 'loras/one.pt', result: 'unknown', settled: false }],
+    [{ pass: 'web', name: 'loras/one.pt', result: 'verified', settled: true }]
+  ])
+})
+
+it('settles the misses as unmatched when the person skips the online search', async () => {
+  const skip = new AbortController()
+  const { jobs, running } = searchingRun(
+    (signal) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason))
+        skip.abort()
+      }),
+    skip
+  )
+  await running
+  expect(jobs.onCheck.mock.calls.at(-1)).toEqual([
+    { pass: 'web', name: 'loras/one.pt', result: 'unknown', settled: true }
+  ])
+  expect(jobs.approve).toHaveBeenCalledOnce()
+})
+
+it('settles a miss at the fingerprint pass when its name cannot be searched online', async () => {
+  const { jobs, request, snapshot, preview } = setup()
+  snapshot.models[1]!.name = 'one (copy).pt'
+  preview.contents.models[0]!.name = 'loras/one (copy).pt'
+  await prepareLocalShare(
+    preview,
+    snapshot,
+    request,
+    { ...jobs, searchAvailable: () => true },
+    new AbortController().signal
+  )
+  expect(jobs.search).not.toHaveBeenCalled()
+  expect(jobs.onCheck.mock.calls.at(-1)).toEqual([
+    { pass: 'fingerprint', name: 'loras/one (copy).pt', result: 'unknown', settled: true }
+  ])
+})
+
+it('automatically checks only the selected filenames before the upload decision', async () => {
+  const { jobs, request, snapshot, preview } = setup()
+  jobs.approve.mockResolvedValue({ action: 'continue', uploadIds: [] })
+  await prepareLocalShare(
+    preview,
+    snapshot,
+    request,
+    { ...jobs, searchAvailable: () => true },
+    new AbortController().signal
+  )
+  expect(jobs.search).toHaveBeenCalledExactlyOnceWith(['one.pt'], expect.any(AbortSignal))
+  expect(jobs.search).toHaveBeenCalledBefore(jobs.approve)
+  expect(jobs.createBlob).not.toHaveBeenCalled()
+})
+
+it('stops before saving when a file changes during reuse', async () => {
+  const { run, jobs } = setup()
+  jobs.checkFile.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('file changed'))
+  await expect(run()).rejects.toThrow('file changed')
+  expect(jobs.createBlob).toHaveBeenCalledOnce()
+  expect(jobs.saveDraft).not.toHaveBeenCalled()
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+function startSharing(publication?: LocalPublication) {
+  const waits: boolean[] = []
+  const { request, preview, jobs, snapshot } = setup()
+  const ready = Promise.withResolvers<void>()
+  const current = vi.fn(async () => {})
+  const sessionCurrent = vi.fn(() => true)
+  const versionGone = vi.fn()
+  const abandoned = vi.fn()
+  const job = localShareJob(
+    { ...request, reviewId: 'review', ...(publication && { publication }) },
+    {
+      contents: preview.contents,
+      nodeIdentities: preview.nodeIdentities,
+      coreDir: '/install/ComfyUI',
+      customNodeRoot: '/install/ComfyUI',
+      inventory: { models: snapshot.models, truncated: false },
+      read: jobs.read,
+      checkFile: jobs.checkFile
+    },
+    'workspace',
+    current,
+    () => {
+      const waiting = !!job.state().waitingForConnection
+      if (waiting !== !!waits.at(-1)) waits.push(waiting)
+      if (job.state().phase === 'ask') ready.resolve()
+    },
+    sessionCurrent,
+    versionGone,
+    abandoned
+  )
+  const running = job.run(
+    {
+      modelLookups: async () => ({
+        ...jobs,
+        findUploaded: async () => [],
+        missingPieces: async () => [],
+        joinPieces: async () => {},
+        currentToken: async () => 'test',
+        maxModels: 512,
+        searchAvailable: () => false
+      })
+    },
+    async () => snapshot
+  )
+  return {
+    jobs,
+    job,
+    current,
+    sessionCurrent,
+    versionGone,
+    abandoned,
+    running,
+    waits,
+    ready: ready.promise
+  }
+}
+
+it('saves the reviewed draft only after approval, reusing the matching workspace upload', async () => {
+  const { jobs, job, running, ready } = startSharing()
+  await ready
+  expect(job.state().missingModels.map((m) => m.name)).toEqual(['loras/one.pt'])
+  expect(jobs.createBlob).not.toHaveBeenCalled()
+  expect(() => job.approve(['vae/one.pt'])).toThrow()
+  job.approve(['loras/one.pt'])
+  await running
+  expect(job.state()).toMatchObject({ phase: 'done', buildId: 'draft' })
+  expect(jobs.createBlob).toHaveBeenCalledOnce()
+  expect(jobs.saveDraft).toHaveBeenCalledOnce()
+})
+
+it.each(['cancel', 'workspace change'])('stops on %s during review', async (action) => {
+  const { jobs, job, running, ready, current } = startSharing()
+  await ready
+  if (action === 'cancel') job.cancel()
+  else {
+    current.mockRejectedValueOnce(new Error('Workspace changed'))
+    job.approve(['loras/one.pt'])
+  }
+  await running
+  expect(jobs.createBlob).not.toHaveBeenCalled()
+  expect(jobs.saveDraft).not.toHaveBeenCalled()
+  expect(() => job.approve([])).toThrow()
+})
+
+const refusal = (code: string) => new ComfyBuilderApiError('server', 'Refused', 409, code)
+
+it('keeps the reviewed files after a build limit and saves the same draft once there is room', async () => {
+  const { jobs, job, running, ready } = startSharing()
+  jobs.saveDraft.mockRejectedValueOnce(refusal('BUILD_LIMIT'))
+  await ready
+  job.approve(['loras/one.pt'])
+  await vi.waitFor(() =>
+    expect(job.state()).toMatchObject({ phase: 'failed', limit: 'builds', buildId: null })
+  )
+  job.resume()
+  await running
+  expect(job.state()).toMatchObject({ phase: 'done', buildId: 'draft' })
+  expect(job.state().limit).toBeUndefined()
+  expect(jobs.saveDraft).toHaveBeenCalledTimes(2)
+  expect(jobs.saveDraft.mock.calls[1]).toEqual(jobs.saveDraft.mock.calls[0])
+  expect(jobs.createBlob).toHaveBeenCalledOnce()
+})
+
+it('ends a share that is waiting for room when it is canceled', async () => {
+  const { jobs, job, running, ready } = startSharing()
+  jobs.saveDraft.mockRejectedValueOnce(refusal('BUILD_LIMIT'))
+  await ready
+  job.approve([])
+  await vi.waitFor(() => expect(job.state().limit).toBe('builds'))
+  job.cancel()
+  await running
+  expect(() => job.resume()).toThrow('not waiting for room')
+  expect(jobs.saveDraft).toHaveBeenCalledOnce()
+})
+
+it.each(['cancel', 'workspace change'])(
+  'does not wait for room when a %s lands before the refusal',
+  async (action) => {
+    const { jobs, job, sessionCurrent, running, ready } = startSharing()
+    jobs.saveDraft.mockImplementationOnce(async () => {
+      if (action === 'cancel') job.cancel()
+      else sessionCurrent.mockReturnValue(false)
+      throw refusal('BUILD_LIMIT')
+    })
+    await ready
+    job.approve([])
+    await running
+    expect(job.state().limit).toBeUndefined()
+    expect(() => job.resume()).toThrow('not waiting for room')
+  }
+)
+
+it('fails without a limit when saving fails for another reason', async () => {
+  const { jobs, job, running, ready } = startSharing()
+  jobs.saveDraft.mockRejectedValueOnce(refusal('INVALID_DEFINITION'))
+  await ready
+  job.approve([])
+  await running
+  expect(job.state().phase).toBe('failed')
+  expect(job.state().limit).toBeUndefined()
+  expect(() => job.resume()).toThrow('not waiting for room')
+})
+
+const cloud = {
+  gpuClass: 'h100',
+  region: 'anywhere',
+  min: 0,
+  max: 1,
+  keepWarmSeconds: 180,
+  startupArgs: []
+}
+const release = {
+  id: 'release',
+  buildId: 'draft',
+  status: 'complete',
+  deployable: true,
+  artifacts: [{ os: 'linux', gpu: 'nvidia', status: 'ready' }]
+}
+const refused = (error: string, status: number) => Response.json({ error }, { status })
+
+function stubPublication(replies: (Response | Error)[], labels = [{ releaseId: 'release' }]) {
+  const calls = vi.fn(async (_url: string, _init: RequestInit) => {
+    const reply = replies.shift()!
+    if (reply instanceof Error) throw reply
+    return reply
+  })
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+    url.endsWith('/builder/v1/release-labels?id=release')
+      ? Response.json({ labels })
+      : calls(url, init)
+  )
+  return () => calls.mock.calls.map(([url, init]) => `${init.method} ${new URL(url).pathname}`)
+}
+
+async function publishing(replies: (Response | Error)[], labels?: { releaseId: string }[]) {
+  const requests = stubPublication(replies, labels)
+  const sharing = startSharing({ kind: 'run', windows: false, cloud })
+  await sharing.ready
+  sharing.job.approve([])
+  return { ...sharing, requests }
+}
+
+it('publishes a version of the same draft once there is room for one', async () => {
+  const { job, jobs, running, requests } = await publishing([
+    refused('RELEASE_LIMIT', 409),
+    Response.json({ releaseId: 'release' }),
+    Response.json(release),
+    Response.json({ id: 'instance' }),
+    Response.json({ id: 'instance', releaseId: 'release', status: 'ready' })
+  ])
+  await vi.waitFor(() =>
+    expect(job.state()).toMatchObject({ phase: 'failed', limit: 'versions', buildId: 'draft' })
+  )
+  job.resume()
+  await running
+  expect(job.state()).toMatchObject({ phase: 'done', deploymentId: 'instance' })
+  expect(jobs.saveDraft).toHaveBeenCalledOnce()
+  expect(requests().slice(0, 2)).toEqual([
+    'POST /builder/v1/builds/draft/releases',
+    'POST /builder/v1/builds/draft/releases'
+  ])
+})
+
+it('deploys the finished version, without building it again, once there is room', async () => {
+  const { job, running, requests } = await publishing([
+    Response.json({ releaseId: 'release' }),
+    Response.json(release),
+    refused('CONCURRENCY_LIMIT', 429),
+    Response.json({ maxActiveDeployments: 2, used: { activeDeployments: 2 } }),
+    Response.json({ id: 'instance' }),
+    Response.json({ id: 'instance', releaseId: 'release', status: 'ready' })
+  ])
+  await vi.waitFor(() =>
+    expect(job.state()).toMatchObject({ limit: 'deployments', releaseId: 'release' })
+  )
+  job.resume()
+  await running
+  expect(job.state()).toMatchObject({ phase: 'done', deploymentId: 'instance' })
+  expect(requests()).toEqual([
+    'POST /builder/v1/builds/draft/releases',
+    'GET /builder/v1/releases/release',
+    'POST /deploy/v1/deployments',
+    'GET /deploy/v1/limits',
+    'POST /deploy/v1/deployments',
+    'GET /deploy/v1/deployments/instance'
+  ])
+})
+
+it('does not ask for room when the refusal is about workers, not deployments', async () => {
+  const { job, running } = await publishing([
+    Response.json({ releaseId: 'release' }),
+    Response.json(release),
+    refused('CONCURRENCY_LIMIT', 429),
+    Response.json({ maxActiveDeployments: 2, used: { activeDeployments: 1 } })
+  ])
+  await running
+  expect(job.state().phase).toBe('failed')
+  expect(job.state().limit).toBeUndefined()
+})
+
+it('does not ask for room when it cannot tell what the refusal is about', async () => {
+  const { job, running } = await publishing([
+    Response.json({ releaseId: 'release' }),
+    Response.json(release),
+    refused('CONCURRENCY_LIMIT', 429),
+    refused('NOT_FOUND', 404)
+  ])
+  await running
+  expect(job.state().phase).toBe('failed')
+  expect(job.state().limit).toBeUndefined()
+})
+
+it('ends a share, instead of failing it, when its version is deleted', async () => {
+  const { job, versionGone, abandoned, running } = await publishing(
+    [Response.json({ releaseId: 'release' }), Response.json({ ...release, deployable: false })],
+    []
+  )
+  await running
+  expect(versionGone).toHaveBeenCalledOnce()
+  expect(abandoned).toHaveBeenCalledExactlyOnceWith('draft', false)
+  expect(job.state().phase).toBe('after')
+})
+
+it('ends a share whose version is deleted while it waits for a deployment', async () => {
+  const labels = [{ releaseId: 'release' }]
+  const { job, versionGone, running } = await publishing(
+    [
+      Response.json({ releaseId: 'release' }),
+      Response.json(release),
+      refused('CONCURRENCY_LIMIT', 429),
+      Response.json({ maxActiveDeployments: 2, used: { activeDeployments: 2 } }),
+      refused('NOT_FOUND', 404)
+    ],
+    labels
+  )
+  await vi.waitFor(() => expect(job.state().limit).toBe('deployments'))
+  labels.pop()
+  job.resume()
+  await running
+  expect(versionGone).toHaveBeenCalledOnce()
+  expect(job.state().phase).toBe('after')
+})
+
+it('fails a share that cannot be deployed while its version is still there', async () => {
+  const { job, versionGone, running } = await publishing([
+    Response.json({ releaseId: 'release' }),
+    Response.json(release),
+    refused('NOT_FOUND', 404)
+  ])
+  await running
+  expect(versionGone).not.toHaveBeenCalled()
+  expect(job.state()).toMatchObject({ phase: 'failed', releaseId: 'release' })
+})
+
+it('hands over the build of a share canceled while it waits for a version', async () => {
+  const { job, running, abandoned } = await publishing([refused('RELEASE_LIMIT', 409)])
+  await vi.waitFor(() => expect(job.state().limit).toBe('versions'))
+  expect(abandoned).not.toHaveBeenCalled()
+  job.cancel()
+  await running
+  expect(abandoned).toHaveBeenCalledExactlyOnceWith('draft', true)
+})
+
+it('reports that the build got a version when the share is canceled after it', async () => {
+  const { job, running, abandoned } = await publishing([
+    Response.json({ releaseId: 'release' }),
+    Response.json(release),
+    refused('CONCURRENCY_LIMIT', 429),
+    Response.json({ maxActiveDeployments: 2, used: { activeDeployments: 2 } })
+  ])
+  await vi.waitFor(() => expect(job.state().limit).toBe('deployments'))
+  job.cancel()
+  await running
+  expect(abandoned).toHaveBeenCalledExactlyOnceWith('draft', false)
+})
+
+it.each([
+  { answer: 'refused', status: 400, tries: 1, versionRefused: true },
+  { answer: 'wants a new sign-in', status: 401, tries: 1, versionRefused: false },
+  { answer: 'is busy', status: 429, tries: 4, versionRefused: false },
+  { answer: 'timed out', status: 408, tries: 1, versionRefused: false },
+  { answer: 'failed', status: 500, tries: 4, versionRefused: false }
+])('reports a refused version as $versionRefused when the server $answer', async (row) => {
+  const { running, abandoned, requests } = await publishing(
+    Array.from({ length: row.tries }, () => refused('OTHER', row.status))
+  )
+  await running
+  expect(requests()).toHaveLength(row.tries)
+  expect(abandoned).toHaveBeenCalledExactlyOnceWith('draft', row.versionRefused)
+})
+
+it('leaves no build to clean up when the share ends before saving or finishes', async () => {
+  const canceled = startSharing()
+  await canceled.ready
+  canceled.job.cancel()
+  await canceled.running
+  expect(canceled.abandoned).not.toHaveBeenCalled()
+
+  const finished = startSharing()
+  await finished.ready
+  finished.job.approve([])
+  await finished.running
+  expect(finished.job.state().phase).toBe('done')
+  expect(finished.abandoned).not.toHaveBeenCalled()
+})
+
+it('offers to upload a model whose matched link is gone', async () => {
+  const requests = vi.fn(async () => new Response(null, { status: 404 }))
+  vi.stubGlobal('fetch', requests)
+  const { jobs, job, ready, running } = startSharing()
+  jobs.matchHashes.mockResolvedValue([{ id: '1', sourceUri: 'https://models.example/one.pt' }])
+  await ready
+  expect(requests).toHaveBeenCalledOnce()
+  expect(job.state().missingModels.map((m) => m.name)).toEqual(['loras/one.pt'])
+  job.approve(['loras/one.pt'])
+  await running
+  expect(jobs.saveDraft.mock.calls[0]![1]).toEqual([
+    { type: 'loras', filename: 'one.pt', blobId: 'reuse' }
+  ])
+})
+
+const invalid = (field: string, reason: string) =>
+  Response.json({ error: 'INVALID_DEFINITION', invalid: [{ field, reason }] }, { status: 400 })
+
+it.each([
+  ['models[0].sourceUri', 'its host answered 404'],
+  ['blob:reuse', 'not uploaded']
+])('names the model behind %s and keeps the uploaded count', async (field, reason) => {
+  stubPublication([invalid(field, reason)])
+  const { job, running, ready } = startSharing({ kind: 'run', windows: false, cloud })
+  await ready
+  job.approve(['loras/one.pt'])
+  await running
+  expect(job.state()).toMatchObject({
+    phase: 'failed',
+    failure: { kind: 'refused', models: ['one.pt'] }
+  })
+  expect(job.state().missingModels).toHaveLength(1)
+})
+
+it.each([
+  [
+    'a refused field with an instruction',
+    [invalid('baseComfyVersion', 'is required: pin the ComfyUI version to build')],
+    { kind: 'refused', detail: 'Pin the ComfyUI version to build.' }
+  ],
+  [
+    'a refused ComfyUI version',
+    [invalid('baseComfyVersion', 'must be v0.3.0 or newer')],
+    { kind: 'refused', detail: 'The ComfyUI version must be v0.3.0 or newer.' }
+  ],
+  [
+    'a refusal that is already a sentence',
+    [invalid('pipDependencies', 'package "x" does not exist on PyPI')],
+    { kind: 'refused', detail: 'Package "x" does not exist on PyPI.' }
+  ],
+  [
+    'a refusal that only makes sense with its field name',
+    [invalid('targets[0].os', 'must be linux, windows, or mac')],
+    { kind: 'refused' }
+  ],
+  [
+    'a refusal with an empty reason',
+    [invalid('baseComfyVersion', 'is required: ')],
+    { kind: 'refused' }
+  ],
+  [
+    'a refusal in words',
+    [Response.json({ error: 'FORBIDDEN', message: 'Ask an owner.' }, { status: 403 })],
+    { kind: 'refused', detail: 'Ask an owner.' }
+  ],
+  ['a refusal with only a code', [refused('NOT_FOUND', 404)], { kind: 'refused' }],
+  [
+    'a failed build',
+    [
+      Response.json({ releaseId: 'release' }),
+      Response.json({
+        ...release,
+        status: 'failed',
+        artifacts: [{ ...release.artifacts[0], status: 'failed' }]
+      })
+    ],
+    { kind: 'build' }
+  ],
+  [
+    'a refused deployment of a finished version',
+    [
+      Response.json({ releaseId: 'release' }),
+      Response.json(release),
+      Response.json({ error: 'INVALID_REQUEST', message: 'That GPU is gone.' }, { status: 400 })
+    ],
+    { kind: 'deployment', detail: 'That GPU is gone.' }
+  ]
+])('says what went wrong after %s', async (_label, replies, failure) => {
+  const { job, running } = await publishing(replies)
+  await running
+  expect(job.state().phase).toBe('failed')
+  expect(job.state().failure).toEqual(failure)
+})
+
+it.each([
+  ['the server breaks while publishing', [refused('INTERNAL', 500)]],
+  ['the publish request times out', [refused('TIMEOUT', 408)]],
+  [
+    'the build can no longer be read',
+    [Response.json({ releaseId: 'release' }), refused('UNAUTHORIZED', 401)]
+  ]
+])('does not claim to know what happened when %s', async (_label, replies) => {
+  const { job, running } = await publishing(replies)
+  await running
+  expect(job.state().phase).toBe('failed')
+  expect(job.state().failure).toBeUndefined()
+})
+
+const dropped = () => new TypeError('fetch failed')
+
+it('says it is waiting while the connection is down, then finishes the same share', async () => {
+  const { job, jobs, running, waits, requests } = await publishing([
+    dropped(),
+    Response.json({ releaseId: 'release' }),
+    ...Array.from({ length: 10 }, dropped),
+    Response.json(release),
+    dropped(),
+    Response.json({ id: 'instance' }),
+    Response.json({ id: 'instance', releaseId: 'release', status: 'ready' })
+  ])
+  await running
+  expect(job.state()).toMatchObject({ phase: 'done', deploymentId: 'instance' })
+  expect(job.state().waitingForConnection).toBeUndefined()
+  expect(waits).toEqual([true, false, true, false, true, false])
+  expect(jobs.saveDraft).toHaveBeenCalledOnce()
+  expect(new Set(requests()).size).toBe(4)
+})
+
+it('stops waiting for the connection once the workspace changes', async () => {
+  const held = Promise.withResolvers<void>()
+  vi.mocked(delay).mockImplementationOnce(() => held.promise)
+  const { job, running, sessionCurrent, requests } = await publishing([
+    dropped(),
+    Response.json({ releaseId: 'release' })
+  ])
+  await vi.waitFor(() => expect(job.state().waitingForConnection).toBe(true))
+  sessionCurrent.mockReturnValue(false)
+  held.resolve()
+  await running
+  expect(requests()).toHaveLength(1)
+  expect(job.state().phase).toBe('failed')
+  expect(job.state().waitingForConnection).toBeUndefined()
+})
+
+function unsent() {
+  const cause = Object.assign(new Error('getaddrinfo'), { code: 'ENOTFOUND' })
+  return new ComfyBuilderApiError('network', 'Offline', undefined, undefined, {
+    cause: new TypeError('fetch failed', { cause })
+  })
+}
+
+it('saves the draft once when the first try never left this computer', async () => {
+  const { jobs, job, running, ready, waits } = startSharing()
+  jobs.saveDraft.mockRejectedValueOnce(unsent())
+  await ready
+  job.approve([])
+  await running
+  expect(job.state().phase).toBe('done')
+  expect(waits).toEqual([true, false])
+})
+
+it('does not save a second draft when the first may have arrived', async () => {
+  const { jobs, job, running, ready } = startSharing()
+  jobs.saveDraft.mockRejectedValueOnce(new ComfyBuilderApiError('network', 'Cut off'))
+  await ready
+  job.approve([])
+  await running
+  expect(job.state().phase).toBe('failed')
+  expect(job.state().failure).toBeUndefined()
+  expect(jobs.saveDraft).toHaveBeenCalledOnce()
+})

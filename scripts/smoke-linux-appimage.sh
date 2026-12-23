@@ -78,6 +78,10 @@ if [[ ! -f "$desktop_file" ]]; then
   echo "Desktop entry is missing: $desktop_file" >&2
   exit 1
 fi
+if ! grep -Fxq 'Name=Comfy' "$desktop_file"; then
+  echo "Expected the launcher name to be Comfy in $desktop_file" >&2
+  exit 1
+fi
 desktop_exec="$(
   awk '
     /^\[Desktop Entry\]$/ { in_desktop = 1; next }
@@ -120,6 +124,7 @@ setsid env -i \
   XDG_CONFIG_HOME="$smoke_dir/config" \
   XDG_CACHE_HOME="$smoke_dir/cache" \
   APPIMAGE_EXTRACT_AND_RUN=1 \
+  COMFY_DESKTOP_POSTHOG_ENABLED="${COMFY_DESKTOP_POSTHOG_ENABLED:-1}" \
   xvfb-run -a "$appimage" --no-sandbox --enable-logging=stderr >"$log" 2>&1 &
 app_pid=$!
 
