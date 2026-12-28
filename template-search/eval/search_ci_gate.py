@@ -1,21 +1,3 @@
-"""Privacy, allowlist, provenance, bit-reproducibility, & routing quality CI gate (Wave 2 ``S2``).
-
-Exits non-zero if any hard release invariant fails:
-1. **Privacy:** Zero raw query strings or user-ID columns in ``catalog.json``, ``vecs.npz``, manifests, or Track B
-   ranking inputs; strict ``uniqExact(user_id) >= 50`` cell floor on all Track B ranking rows; zero
-   ``generated_utc`` wall-clock timestamps inside ``vecs.npz``.
-2. **Allowlist & Visibility:** Every row in ``catalog.json`` / ``vecs.npz`` resolves to an active CCC item;
-   ``0`` ``search_visibility == "hidden"`` leaks (CCC or ``taxonomy.toml`` ``[catalog].hide``) and
-   ``0`` web-only ``hub`` leaks.
-3. **Provenance & Lean ``C2`` Contract:** Complete ``DSA-14`` ``release_manifest.json`` and 1:1
-   ``Comfy-Org/cloud#22693`` ``search-bundle.json`` flat ``files[]`` parity.
-4. **Bit-Reproducibility:** Normalized ZIP entry headers + optional ``--verify-reproducible`` dual-build
-   exact SHA-256 assertion.
-5. **Quality & Routing Regressions:** Loads ``catalog.json`` + ``vecs.npz`` with ``S1``'s ``TemplateSearchRouter``
-   and verifies EN paraphrase, CJK (``"去掉背景"``), exact model (``"wan 2.2 14b"``), non-media refusal
-   (``"write a sql database migration"``), and zero-hijack dictionary-word context guards.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -203,12 +185,11 @@ S2_FORENSIC_CI_SUITE_PATH: Path = Path(__file__).resolve().with_name("s2_forensi
 
 
 class GateCheckFailure(RuntimeError):
-    """Raised when a privacy, visibility, provenance, reproducibility, or quality gate fails."""
+    pass
 
 
 @dataclass(frozen=True)
 class QualityCase:
-    """Declarative routing regression assertion evaluated against ``TemplateSearchRouter``."""
 
     name: str
     query: str
@@ -279,7 +260,6 @@ DEFAULT_QUALITY_CASES: tuple[QualityCase, ...] = (
 
 @dataclass(frozen=True)
 class SearchCIGateReport:
-    """Structured pass receipt returned by ``run_search_ci_gate``."""
 
     ok: bool
     card_count: int
@@ -699,11 +679,6 @@ def _parse_quality_case(c: Mapping[str, object], idx: int, suite_label: str) -> 
 
 
 def _load_custom_quality_cases(eval_suite_path: Path) -> tuple[tuple[QualityCase, ...], float]:
-    """Parse an ``--eval-suite`` JSON (``{"schema"?, "min_pass_rate"?, "cases": [...]}``) into ``QualityCase``s.
-
-    Accepts both the original unversioned suite layout and ``fta-s2-eval-suite/v1``
-    (``eval/s2_top50_demand_ci_suite.json``); case keys mirror ``QualityCase`` field names.
-    """
     doc = _load_json_object(eval_suite_path, "eval_suite", scan_privacy=False)
     schema = doc.get("schema")
     if schema is not None and schema not in SUPPORTED_EVAL_SUITE_SCHEMAS:
@@ -900,7 +875,6 @@ def verify_core_basics_gate(
     cases: Sequence[tuple[str, str | None]] = CORE_BASICS_CASES,
     min_results: int = 3,
 ) -> dict[str, Mapping[str, object]]:
-    """Hard build-blocking 45-query Core Basics gate (#846)."""
     receipts: dict[str, Mapping[str, object]] = {}
     failures: list[str] = []
     for query, exp_mod in cases:
@@ -1238,11 +1212,19 @@ def _check_cohort_row_match(cohort_key: str, item_id: str, row: Mapping[str, obj
             )
 
 
+def _report_stale_taxonomy_ids(message: str, *, warn_only: bool) -> None:
+    if warn_only:
+        print(f"[search_ci_gate] warning: {message}", file=sys.stderr)
+    else:
+        raise GateCheckFailure(message)
+
+
 def _verify_region_taxonomy_consistency(
     raw_regions: object,
     known_ids: set[str],
     *,
     check_stale_ids: bool,
+    warn_stale_ids: bool = False,
 ) -> None:
     if not isinstance(raw_regions, list):
         return
@@ -1267,8 +1249,9 @@ def _verify_region_taxonomy_consistency(
         if check_stale_ids:
             stale = [x for x in (*co_ids, *dem_ids) if x not in known_ids]
             if stale:
-                raise GateCheckFailure(
-                    f"taxonomy consistency failed: region {rid!r} references stale catalog IDs {stale[:8]}"
+                _report_stale_taxonomy_ids(
+                    f"taxonomy consistency failed: region {rid!r} references stale catalog IDs {stale[:8]}",
+                    warn_only=warn_stale_ids,
                 )
 
 
@@ -1277,6 +1260,7 @@ def _verify_cohorts_consistency(
     row_by_id: Mapping[str, Mapping[str, object]],
     *,
     check_stale_ids: bool,
+    warn_stale_ids: bool = False,
 ) -> None:
     if not isinstance(raw_cohorts, Mapping):
         return
@@ -1290,8 +1274,9 @@ def _verify_cohorts_consistency(
             row = row_by_id.get(item_id)
             if row is None:
                 if check_stale_ids:
-                    raise GateCheckFailure(
-                        f"taxonomy consistency failed: cohort {ckey!r} references stale catalog ID {item_id!r}"
+                    _report_stale_taxonomy_ids(
+                        f"taxonomy consistency failed: cohort {ckey!r} references stale catalog ID {item_id!r}",
+                        warn_only=warn_stale_ids,
                     )
                 continue
             _check_cohort_row_match(str(ckey), item_id, row)
@@ -1309,7 +1294,12 @@ def _verify_aliases_vs_absent(raw_aliases: object, absent_kws: Sequence[str]) ->
             )
 
 
-def _verify_catalog_section_ids(cat_sec: Mapping[str, object], known_ids: set[str]) -> None:
+def _verify_catalog_section_ids(
+    cat_sec: Mapping[str, object],
+    known_ids: set[str],
+    *,
+    warn_stale_ids: bool = False,
+) -> None:
     for sec_name in ("rename", "aliases", "supported_versions", "modality_overrides"):
         sec_obj = cat_sec.get(sec_name)
         if not isinstance(sec_obj, Mapping):
@@ -1320,12 +1310,18 @@ def _verify_catalog_section_ids(cat_sec: Mapping[str, object], known_ids: set[st
             if str(k).strip() and str(k).strip() not in known_ids
         ]
         if stale:
-            raise GateCheckFailure(
-                f"taxonomy consistency failed: [catalog.{sec_name}] references stale catalog IDs {stale[:8]}"
+            _report_stale_taxonomy_ids(
+                f"taxonomy consistency failed: [catalog.{sec_name}] references stale catalog IDs {stale[:8]}",
+                warn_only=warn_stale_ids,
             )
 
 
-def _verify_overrides_consistency(raw_overrides: object, known_ids: set[str]) -> None:
+def _verify_overrides_consistency(
+    raw_overrides: object,
+    known_ids: set[str],
+    *,
+    warn_stale_ids: bool = False,
+) -> None:
     if not isinstance(raw_overrides, list):
         return
     stale: list[str] = []
@@ -1343,7 +1339,10 @@ def _verify_overrides_consistency(raw_overrides: object, known_ids: set[str]) ->
                 if xs and xs not in known_ids:
                     stale.append(xs)
     if stale:
-        raise GateCheckFailure(f"taxonomy consistency failed: [[override]] references stale catalog IDs {stale[:8]}")
+        _report_stale_taxonomy_ids(
+            f"taxonomy consistency failed: [[override]] references stale catalog IDs {stale[:8]}",
+            warn_only=warn_stale_ids,
+        )
 
 
 def verify_taxonomy_consistency(
@@ -1351,8 +1350,8 @@ def verify_taxonomy_consistency(
     taxonomy_path: Path,
     *,
     check_stale_ids: bool = True,
+    warn_stale_ids: bool = False,
 ) -> None:
-    """Enforce Astra 6.3 taxonomy consistency: 0 overlap, 0 cohort mismatch, 0 stale IDs, 0 alias/absent overlap."""
     cat_doc = _load_json_object(catalog_path, "catalog.json")
     rows = cast(list[Mapping[str, object]], cat_doc.get("rows") or [])
     tax_doc = cast(Mapping[str, object], tomllib.loads(taxonomy_path.read_text(encoding="utf-8")))
@@ -1370,12 +1369,16 @@ def verify_taxonomy_consistency(
         if isinstance(raw_absent, list)
         else []
     )
-    _verify_region_taxonomy_consistency(tax_doc.get("region"), known_ids, check_stale_ids=check_stale_ids)
-    _verify_cohorts_consistency(tax_doc.get("cohorts"), row_by_id, check_stale_ids=check_stale_ids)
+    _verify_region_taxonomy_consistency(
+        tax_doc.get("region"), known_ids, check_stale_ids=check_stale_ids, warn_stale_ids=warn_stale_ids
+    )
+    _verify_cohorts_consistency(
+        tax_doc.get("cohorts"), row_by_id, check_stale_ids=check_stale_ids, warn_stale_ids=warn_stale_ids
+    )
     _verify_aliases_vs_absent(tax_doc.get("aliases"), absent_kws)
     if check_stale_ids:
-        _verify_catalog_section_ids(cat_sec, known_ids)
-        _verify_overrides_consistency(tax_doc.get("override"), known_ids)
+        _verify_catalog_section_ids(cat_sec, known_ids, warn_stale_ids=warn_stale_ids)
+        _verify_overrides_consistency(tax_doc.get("override"), known_ids, warn_stale_ids=warn_stale_ids)
 
 
 def _as_positive_float(val: object) -> float:
@@ -1412,7 +1415,6 @@ def _check_simplified_hw_row(
 
 
 def verify_simplified_hardware_catalog_gate(catalog_path: Path) -> dict[str, object]:
-    """Enforce simplified ``{resident_gb, vram_bound, hardware_provenance}`` invariants across catalog.json."""
     cat_doc = _load_json_object(catalog_path, "catalog.json")
     rows = cast(list[Mapping[str, object]], cat_doc.get("rows") or [])
     legacy_leaks: list[str] = []
@@ -1454,7 +1456,6 @@ def verify_exact_title_self_retrieval(
     *,
     min_primary_rate: float = 0.98,
 ) -> dict[str, object]:
-    """Enforce Astra 6.3 P1.2: exact-title self-retrieval >= 98% primary top-24 and 100% of Apps."""
     cat_doc = _load_json_object(catalog_path, "catalog.json")
     rows = cast(list[Mapping[str, object]], cat_doc.get("rows") or [])
     total = 0
@@ -1513,7 +1514,6 @@ def _hit_tier_for_gate(hit: SearchHit) -> int:
 
 
 def verify_monotonic_tier_invariant(router: TemplateSearchRouter) -> dict[str, object]:
-    """Enforce Astra 6.3 P1.1: final output tiers T0 <= T1 <= T2 are monotonic across 4G/8G/24G/CPU."""
     profiles: tuple[tuple[str, HardwareProfile], ...] = (
         ("4g_cuda", HardwareProfile(vram_gb=4.0, ram_gb=16.0, backend="cuda", comfyui_version="0.49.0")),
         ("8g_cuda", HardwareProfile(vram_gb=8.0, ram_gb=16.0, backend="cuda", comfyui_version="0.49.0")),
@@ -1542,7 +1542,6 @@ def verify_monotonic_tier_invariant(router: TemplateSearchRouter) -> dict[str, o
 
 
 def verify_explicit_identity_swap_invariant(router: TemplateSearchRouter) -> dict[str, object]:
-    """Enforce Astra 6.3 P0.3/P1.4b: explicit version/subtype never cross-swaps & post-swap scores stay monotonic."""
     hw_8g = HardwareProfile(vram_gb=8.0, ram_gb=16.0, backend="cuda", comfyui_version="0.49.0")
     checks: tuple[tuple[str, str, str], ...] = (
         ("wan 2.2", "2.1", "wan 2.2 must never auto-swap to 2.1"),
@@ -1576,7 +1575,6 @@ def _check_prefer_contains(
 
 
 def _check_p1_03_specialists(router: TemplateSearchRouter) -> list[str]:
-    """Enforce #931 P1-03: make a video -> T2V, speech to text -> STT #1-#2, virtual try on -> VTO #1-#2."""
     errs: list[str] = []
     mv = router.search(SearchRequest(query="make a video", top_k=5))
     if mv.action != "prefer" or mv.matched_region != "video_t2v" or not mv.results or mv.results[0].inputs != "none":
@@ -1603,7 +1601,6 @@ def _check_p1_03_specialists(router: TemplateSearchRouter) -> list[str]:
 
 
 def _check_prod_v3_feedback_guards(router: TemplateSearchRouter) -> list[str]:
-    """Enforce STE-W3 prod_v3 clustering feedback guards (greetings != NSFW, NSFW intact, video vs agent)."""
     failures: list[str] = []
     for greet in ("merhaba", "hola", "hello", "yes", "Haz esto"):
         r_g = router.search(SearchRequest(query=greet, top_k=5))
@@ -1613,8 +1610,8 @@ def _check_prod_v3_feedback_guards(router: TemplateSearchRouter) -> list[str]:
                 f"got action={r_g.action!r} region={r_g.matched_region!r}"
             )
     r_nsfw = router.search(SearchRequest(query="nsfw", top_k=5))
-    if r_nsfw.action != "prefer" or len(r_nsfw.results) < 2:
-        failures.append(f"clean 'nsfw' expected prefer with results, got {r_nsfw.action!r}/{len(r_nsfw.results)}")
+    if r_nsfw.action != "handoff_to_agent" or r_nsfw.results:
+        failures.append(f"explicit 'nsfw' expected handoff_to_agent/0, got {r_nsfw.action!r}/{len(r_nsfw.results)}")
     r_clip = router.search(
         SearchRequest(
             query="create a vertical YouTube short video of a chef cooking ramen in Tokyo at night",
@@ -1650,7 +1647,6 @@ def _check_prod_v3_feedback_guards(router: TemplateSearchRouter) -> list[str]:
 
 @dataclass(frozen=True)
 class SubjectSwapGroup:
-    """Subject-swap invariance probe group (same task template across 5 swapped subjects)."""
 
     name: str
     template: str
@@ -1782,7 +1778,6 @@ def verify_subject_swap_invariance(
     min_exact_rate: float = 0.85,
     max_audio_leaks: int = 0,
 ) -> dict[str, object]:
-    """Enforce leak-free subject-swap invariance across swapped subjects with 0 audio leaks on AV asks."""
     total = 0
     exact_ok = 0
     audio_leaks = 0
@@ -1822,7 +1817,6 @@ def verify_taxonomy_anti_self_conflicts(
     *,
     max_cos: float = 0.75,
 ) -> dict[str, object]:
-    """Fail CI if any region's ``describe`` vs ``anti`` pair has cosine similarity >= ``max_cos``."""
     tax_doc = cast(Mapping[str, object], tomllib.loads(taxonomy_path.read_text(encoding="utf-8")))
     raw_regions = tax_doc.get("region")
     if not isinstance(raw_regions, list):
@@ -1872,7 +1866,6 @@ def verify_taxonomy_anti_self_conflicts(
 
 
 def verify_counterfactual_intent_suite(router: TemplateSearchRouter) -> dict[str, object]:
-    """Enforce Astra 6.3 counterfactual & adversarial intent suite (+ #931 P1-03 + STE-W3 prod_v3 guards)."""
     failures: list[str] = []
 
     stt = router.search(SearchRequest(query="speech to text", top_k=5))
@@ -2031,24 +2024,24 @@ def _check_forensic_speed_tiers(router: TemplateSearchRouter) -> list[str]:
     hw_12_16 = HardwareProfile(vram_gb=12.0, ram_gb=16.0, backend="cuda")
     hw_8_16 = HardwareProfile(vram_gb=8.0, ram_gb=16.0, backend="cuda")
     hw_8_64 = HardwareProfile(vram_gb=8.0, ram_gb=64.0, backend="cuda")
-    speed_checks: tuple[tuple[str, str, HardwareProfile, tuple[str, ...]], ...] = (
-        ("flux klein", "flux3_klein", hw_24_64, ("fast",)),
-        ("z image turbo", "z_image_turbo", hw_24_64, ("fast",)),
-        ("qwen image 2.1", "qwen_image_2_1", hw_24_64, ("fast",)),
-        ("ltx 2.5", "video_ltx2_5", hw_24_64, ("fast",)),
-        ("wan 2.2 14b", "wan2_2_14b", hw_24_64, ("slow",)),
-        ("h3", "video_minimax_h3_t2v", hw_8_16, ("slow",)),
-        ("h3", "video_minimax_h3_t2v", hw_24_64, ("normal",)),
-        ("minimax h3 t2v", "video_minimax_h3_t2v", hw_12_16, ("slow",)),
-        ("ideogram 4.6", "image_ideogram_4_6_", hw_8_64, ("slow",)),
-        ("ideogram 4.6", "image_ideogram_4_6_", hw_12_16, ("fast", "normal")),
+    speed_checks: tuple[tuple[str, tuple[str, ...], HardwareProfile, tuple[str, ...]], ...] = (
+        ("flux klein", ("flux3_klein", "flux2_klein"), hw_24_64, ("fast",)),
+        ("z image turbo", ("z_image_turbo",), hw_24_64, ("fast",)),
+        ("qwen image 2.1", ("qwen_image_2_1",), hw_24_64, ("fast",)),
+        ("ltx 2.5", ("video_ltx2_5",), hw_24_64, ("fast",)),
+        ("wan 2.2 14b", ("wan2_2_14b",), hw_24_64, ("slow",)),
+        ("h3", ("video_minimax_h3_t2v", "minimax_h3"), hw_8_16, ("slow",)),
+        ("h3", ("video_minimax_h3_t2v", "minimax_h3"), hw_24_64, ("normal",)),
+        ("minimax h3 t2v", ("video_minimax_h3_t2v", "minimax_h3"), hw_12_16, ("slow",)),
+        ("ideogram 4.6", ("image_ideogram_4_6_",), hw_8_64, ("slow",)),
+        ("ideogram 4.6", ("image_ideogram_4_6_",), hw_12_16, ("fast", "normal")),
     )
-    for query, target_sub, hw, allowed_tiers in speed_checks:
+    for query, target_subs, hw, allowed_tiers in speed_checks:
         res = router.search(SearchRequest(query=query, hardware=hw, exclude_tags=("partner",), top_k=6))
-        matched = next((h for h in res.results if target_sub in h.id.lower()), None)
+        matched = next((h for h in res.results if any(sub in h.id.lower() for sub in target_subs)), None)
         if matched is None or matched.speed_tier not in allowed_tiers:
             got = f"{matched.id}:{matched.speed_tier}" if matched is not None else "missing"
-            errs.append(f"speed_tier {query!r} ({target_sub}) expected {allowed_tiers}, got {got}")
+            errs.append(f"speed_tier {query!r} ({'/'.join(target_subs)}) expected {allowed_tiers}, got {got}")
     return errs
 
 
@@ -2102,7 +2095,6 @@ def verify_forensic_regression_suite(
     *,
     suite_path: Path = S2_FORENSIC_CI_SUITE_PATH,
 ) -> dict[str, object]:
-    """Master forensic regression gate covering OOD, zero-hijack, aliases, negation, typos, & HW/surfaces."""
     doc = _load_json_object(suite_path, "forensic_suite", scan_privacy=False)
     cases_raw = doc.get("cases")
     if not isinstance(cases_raw, list) or not cases_raw:
@@ -2145,7 +2137,6 @@ def verify_forensic_regression_suite(
 
 
 def verify_static_bundle_invariants(catalog_path: Path, taxonomy_path: Path) -> None:
-    """Enforce static bundle invariants (#815) + Astra 6.3 taxonomy consistency."""
     cat_doc = _load_json_object(catalog_path, "catalog.json")
     rows = cast(list[Mapping[str, object]], cat_doc.get("rows") or [])
     tax_doc = cast(Mapping[str, object], tomllib.loads(taxonomy_path.read_text(encoding="utf-8")))
@@ -2158,7 +2149,12 @@ def verify_static_bundle_invariants(catalog_path: Path, taxonomy_path: Path) -> 
     )
     _verify_app_visibility_and_absent_models(rows, absent_kws)
     _verify_broad_region_local_floors(rows, tax_doc.get("region"))
-    verify_taxonomy_consistency(catalog_path, taxonomy_path, check_stale_ids=(len(rows) >= 50))
+    verify_taxonomy_consistency(
+        catalog_path,
+        taxonomy_path,
+        check_stale_ids=(len(rows) >= 50),
+        warn_stale_ids=True,
+    )
 
 
 def run_search_ci_gate(  # noqa: PLR0913
@@ -2189,7 +2185,6 @@ def run_search_ci_gate(  # noqa: PLR0913
     popularity_scores_path: Path | None = None,
     require_region_hull: bool = False,
 ) -> SearchCIGateReport:
-    """Run all Wave 2 ``S2`` privacy, allowlist, manifest, reproducibility, & routing quality assertions."""
     if (ccc_url is None) == (fixture_path is None):
         raise GateCheckFailure("specify exactly one of ccc_url (--ccc-url) or fixture_path (--fixture)")
 

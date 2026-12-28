@@ -1,17 +1,3 @@
-"""CCC Live HTTP fetcher, offline fixture/overlay loader, and ``STEW2PK1`` card mapper (Wave 2 ``S2``).
-
-Fetches public Comfy Content Catalog (CCC) Live surfaces:
-- ``GET /api/v1/catalog/public-authority``
-- ``GET /api/v1/catalog/templates?surface={local_templates,cloud_templates}&view=full&locale={en,zh}``
-- ``GET /api/v1/catalog/items?type=workflow`` (optional authored-field & surface enrichment)
-- ``GET /api/v1/catalog/items?type=app&surface=desktop_starters`` and/or ``GET /apps/apps.json``
-
-or loads a deterministic offline JSON fixture (+ optional early-A/B metadata overlay), applies
-``taxonomy.toml`` ``[catalog]`` visibility/version/alias rules, excludes ``search_visibility == "hidden"``
-and web-only ``hub`` items, and maps every active workflow and Desktop Starter App onto canonical
-``CatalogCard`` records for ``builder.build_search_data``.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -47,10 +33,6 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _BRAND_TOKEN_SPLIT_RE = re.compile(r"[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*")
 _GENERIC_VERSION_TOKEN_RE = re.compile(r"^v?\d+$", re.IGNORECASE)
 
-# --- RC-01 / RC-03: output-modality & required-input inference from template ids -------------------------
-# The CCC template ``mediaType`` describes the card PREVIEW asset (``.webp`` -> ``"image"``), never the
-# workflow output, so it must not feed ``output_type``.  These tables drive ``infer_output_type`` and
-# ``infer_input_files`` when CCC carries no explicit ``outputType`` / ``inputModalities``.
 _OUTPUT_TYPE_SYNONYMS: Mapping[str, str] = {
     "llm": "text",
     "svg": "vector",
@@ -463,12 +445,11 @@ DEFAULT_HTTP_TIMEOUT_S = 30.0
 
 
 class CCCClientError(RuntimeError):
-    """Raised when CCC HTTP fetching, fixture parsing, or card mapping fails validation."""
+    pass
 
 
 @dataclass(frozen=True)
 class HardwareMetadata:
-    """Simplified ``C1`` hardware specification ``{ resident_gb, vram_bound, provenance }``."""
 
     resident_gb: float = 0.0
     vram_bound: bool = False
@@ -494,7 +475,6 @@ HardwareSpec = HardwareMetadata
 
 @dataclass(frozen=True)
 class CatalogCard:
-    """Normalized searchable workflow or Desktop Starter App card ready for ``STEW2PK1`` encoding."""
 
     raw_name: str
     resource_uid: str
@@ -537,7 +517,6 @@ def _empty_str_map() -> dict[str, str]:
 
 @dataclass(frozen=True)
 class TaxonomyConfig:
-    """Parsed ``taxonomy.toml`` ``[catalog]`` rules and ``[[region]]`` ``H4`` anchor texts."""
 
     raw_bytes: bytes
     sha256: str
@@ -554,7 +533,6 @@ class TaxonomyConfig:
 
 @dataclass(frozen=True)
 class CatalogSnapshot:
-    """Deterministic CCC catalog snapshot with active allowlists and excluded hidden/hub audit sets."""
 
     snapshot_id: str
     live_rev: int
@@ -658,7 +636,6 @@ def _parse_str_map_of_strs(raw: object) -> dict[str, str]:
 
 
 def load_taxonomy_config(taxonomy_path: Path) -> TaxonomyConfig:
-    """Read and parse public ``taxonomy.toml`` into deterministic catalog rules and anchors."""
     if not taxonomy_path.is_file():
         raise CCCClientError(f"missing taxonomy.toml: {taxonomy_path}")
     raw_bytes = taxonomy_path.read_bytes()
@@ -722,7 +699,6 @@ def _normalize_output_type_token(cand: object) -> str | None:
 
 
 def _name_tokens(text: str) -> tuple[str, ...]:
-    """Lower-cased alphanumeric tokens of a template id / category / tag (``.app``/``.json`` suffix stripped)."""
     s = _NAME_SUFFIX_RE.sub("", text.strip().lower())
     return tuple(t for t in _NAME_SPLIT_RE.split(s) if t)
 
@@ -733,7 +709,6 @@ def _strip_digits(tok: str) -> str:
 
 
 def _compact_task(tok: str) -> tuple[str, str] | None:
-    """Split a compact ``<src>2<dst>`` task token (``i2v``, ``flf2v``, ``ta2a``, ``text2music``, ``model2uv``)."""
     m = _COMPACT_TASK_RE.match(tok)
     if m is None:
         return None
@@ -755,7 +730,6 @@ def _compact_sources(src: str) -> tuple[str, ...] | None:
 
 
 def _to_phrase(toks: Sequence[str]) -> tuple[str, str] | None:
-    """Last ``<src> to <dst>`` (or ``<src> 2 <dst>``) phrase whose target is a known output word."""
     found: tuple[str, str] | None = None
     for idx in range(1, len(toks) - 1):
         if toks[idx] not in ("to", "2"):
@@ -786,7 +760,6 @@ def _best_by_priority(found: Sequence[str]) -> str | None:
 
 
 def _infer_output_from_tokens(toks: Sequence[str], *, use_prefix: bool, strong_image: bool) -> str | None:
-    """Template-name rules: prefix -> ``X to Y`` phrase -> task tokens -> generic modality words."""
     if not toks:
         return None
     if use_prefix and toks[0] in _OUTPUT_PREFIXES:
@@ -816,13 +789,6 @@ def infer_output_type(
     category_type: object = None,
     tags: Sequence[str] = (),
 ) -> str:
-    """Infer a card's generated ``output_type`` (``image``/``video``/``audio``/``3d``/``text``/``vector``/``mixed``).
-
-    Precedence: explicit CCC output fields (``outputType``/``output_type``/``io.outputs[].mediaType``) ->
-    template-name/prefix rules -> ``task_category`` / ``template_category.type`` / ``tags`` -> ``"image"``.
-    A template's thumbnail/preview ``mediaType`` is deliberately NOT an input here: a ``.webp`` preview says
-    nothing about what the workflow generates (``RC-01``).
-    """
     for cand in explicit:
         norm = _normalize_output_type_token(cand)
         if norm is not None:
@@ -853,7 +819,6 @@ def _phrase_source_files(src: str, prev: str) -> tuple[str, ...] | None:
 
 
 def _infer_inputs_from_tokens(toks: Sequence[str], output_type: str) -> tuple[str, ...] | None:  # noqa: C901, PLR0911, PLR0912
-    """Required file inputs implied by a template id, or ``None`` when the name carries no input signal."""
     if not toks:
         return None
     tokset = {_strip_digits(t) for t in toks} | set(toks)
@@ -910,7 +875,6 @@ _GRAPH_LOAD_NODE_MODALITIES: Mapping[str, str] = {
 
 
 def extract_graph_input_modalities(graph: object) -> tuple[str, ...]:
-    """Return canonical input modalities required by active (non-muted/non-bypassed) ``Load*`` nodes in a graph."""
     if not isinstance(graph, Mapping):
         return ()
     nodes = cast(Mapping[str, object], graph).get("nodes")
@@ -942,7 +906,6 @@ def infer_input_files(
     task_category: str = "",
     title: str = "",
 ) -> tuple[str, ...]:
-    """Infer required file inputs (``("image",)``, ``("image", "audio")``, ``("image", "image")``, ...) by name."""
     by_name = _infer_inputs_from_tokens(_name_tokens(raw_name), output_type)
     if by_name is not None:
         return by_name
@@ -965,7 +928,6 @@ def _canonical_modalities(files: Sequence[str]) -> tuple[str, ...]:
 
 
 def format_inputs_sig(files: Sequence[str]) -> str:
-    """Canonical file-input signature matching ``comfy_template_search.router``."""
     if not files:
         return "none"
     counts: dict[str, int] = {}
@@ -990,7 +952,6 @@ def format_inputs_sig(files: Sequence[str]) -> str:
 
 
 def _io_port_media_types(io_block: object, key: Literal["inputs", "outputs"]) -> tuple[str, ...]:
-    """Lower-cased ``mediaType`` of every ``io.<key>[]`` port (workflow I/O ports, NOT the card preview)."""
     if not isinstance(io_block, Mapping):
         return ()
     ports = cast(Mapping[str, object], io_block).get(key)
@@ -1015,7 +976,6 @@ def _derive_modalities_and_inputs_sig(  # noqa: PLR0913
     title: str = "",
     graph_input_modalities: Sequence[str] = (),
 ) -> tuple[tuple[str, ...], str]:
-    """``(input_modalities, inputs_str)``: explicit CCC ``inputModalities`` -> ``io.inputs`` -> graph -> name."""
     mods = tuple(s.lower() for s in _as_str_tuple(raw_modalities))
     if mods:
         files = [m for m in mods if m in KNOWN_FILE_MODALITIES]
@@ -1087,14 +1047,6 @@ def estimate_hardware_metadata(
     vram_bytes: int | None = None,
     size_bytes: int | None = None,
 ) -> HardwareMetadata:
-    """Backfill deterministic estimated ``resident_gb`` when authored ``hardware`` is absent or ``unknown``.
-
-    Formula:
-    1. Never overwrite ``provenance == "measured"`` (or populated ``resident_gb > 0``).
-    2. Omit for Cloud partner / API-only items (``not open_source``, ``api_*``, or ``drive_*_cloud*``).
-    3. Estimate ``resident_gb`` from ``size`` bytes (or legacy ``vram`` bytes) via the bucketed combined-memory curve,
-       setting ``vram_bound = False`` and ``provenance = "estimated"``.
-    """
     if existing.provenance == "measured":
         return existing
     if existing.resident_gb > 0.0:
@@ -1144,7 +1096,6 @@ EMBED_SCHEMA_VERSION = "embed-v1"
 
 
 def compute_embed_fingerprint(task_text: str, name_text: str) -> str:
-    """Deterministic fingerprint over normalized embedding inputs only (never overridden by upstream content_hash)."""
     norm_task = " ".join(task_text.split())
     norm_name = " ".join(name_text.split())
     payload = f"{EMBED_SCHEMA_VERSION}\0{norm_task}\0{norm_name}"
@@ -1233,7 +1184,6 @@ def _synthesize_app_sample_searches(
     task_cat: str,
     out_type: str,
 ) -> tuple[str, ...]:
-    """Synthesize clean descriptive ``sample_searches`` for Apps that lack explicit ones (#794)."""
     hay = f"{title} {desc} {task_cat}".lower()
     matched = [p for needle, phrases in _APP_SAMPLE_RULES if needle in hay for p in phrases]
     clean_title = re.sub(r"\s*[:|\-–—]\s*", " ", title).strip().lower()
@@ -1305,7 +1255,6 @@ def scrub_model_terms_from_task_text(
     aliases: Sequence[str] = (),
     fallback: str = "",
 ) -> str:
-    """Scrub a template's own model/brand names out of ``task_text`` while preserving task words & subjects."""
     scrub_toks = _extract_scrub_brand_tokens(models, supported_versions, aliases)
     brand_re = (
         re.compile(
@@ -1470,6 +1419,98 @@ def _collect_templates_from_view_full(
     return snap_id
 
 
+def _surface_priority(surfaces: set[str]) -> tuple[int, int, int]:
+    return (
+        1 if ("local_templates" in surfaces or "cloud_templates" in surfaces) else 0,
+        1 if bool(surfaces & SEARCHABLE_SURFACES) else 0,
+        len(surfaces & SEARCHABLE_SURFACES),
+    )
+
+
+def _select_reconciled_uid(
+    candidates: Sequence[tuple[str, set[str]]],
+    view_surfs: set[str],
+) -> tuple[str, set[str]] | None:
+    best_key: tuple[int, int, int, int, str] | None = None
+    best_match: tuple[str, set[str]] | None = None
+    for uid, item_surfs in candidates:
+        if not (item_surfs & SEARCHABLE_SURFACES):
+            continue
+        explicit_template_surfs = item_surfs & set(TEMPLATE_SURFACES)
+        if view_surfs and explicit_template_surfs:
+            overlap = view_surfs & explicit_template_surfs
+            if not overlap:
+                continue
+            allowed_surfs = overlap
+            covers_all = 1 if view_surfs <= explicit_template_surfs else 0
+        else:
+            allowed_surfs = set(view_surfs)
+            covers_all = 1
+        prio = _surface_priority(item_surfs)
+        rank = (covers_all, prio[0], prio[1], prio[2], "")
+        if best_key is None or rank > best_key:
+            best_key = rank
+            best_match = (uid, allowed_surfs)
+    return best_match
+
+
+def _reconcile_view_full_templates_with_workflow_items(
+    raw: _RawCatalogPayloads,
+    wf_item_by_uid: Mapping[str, Mapping[str, object]],
+    inactive_uids: set[str],
+) -> tuple[
+    dict[str, dict[str, Mapping[str, object]]],
+    dict[str, set[str]],
+]:
+    candidates_by_tname: dict[str, list[tuple[str, set[str]]]] = {}
+    for uid, item in sorted(wf_item_by_uid.items()):
+        data_raw = item.get("data")
+        doc: Mapping[str, object] = cast(Mapping[str, object], data_raw) if isinstance(data_raw, Mapping) else {}
+        tname = _first_non_empty(doc.get("template_name"))
+        if not tname:
+            continue
+        surfs = set(raw.template_surfaces.get(uid, set()))
+        surfs.update(_as_str_tuple(doc.get("available_surfaces")))
+        if not (surfs & SEARCHABLE_SURFACES):
+            continue
+        candidates_by_tname.setdefault(tname, []).append((uid, surfs))
+
+    en_raw = raw.templates_by_locale.get("en", {})
+    key_resolution: dict[str, tuple[str, set[str]]] = {}
+    all_view_keys = set(raw.template_surfaces)
+    for bucket in raw.templates_by_locale.values():
+        all_view_keys.update(bucket)
+    for key in sorted(all_view_keys):
+        view_surfs = set(raw.template_surfaces.get(key, set()))
+        tmpl = en_raw.get(key, {})
+        tname = _first_non_empty(tmpl.get("name"), tmpl.get("template_name"), key)
+        explicit_uid = _first_non_empty(tmpl.get("uid"))
+        if key in wf_item_by_uid or key in inactive_uids or (explicit_uid and explicit_uid != tname):
+            key_resolution[key] = (key, view_surfs)
+            continue
+        cands = candidates_by_tname.get(tname, ())
+        matched = _select_reconciled_uid(cands, view_surfs)
+        if matched is not None:
+            key_resolution[key] = matched
+        else:
+            key_resolution[key] = (key, view_surfs)
+
+    templates_by_locale: dict[str, dict[str, Mapping[str, object]]] = {}
+    for loc, bucket in raw.templates_by_locale.items():
+        merged_bucket: dict[str, Mapping[str, object]] = {}
+        for key, tmpl in bucket.items():
+            target_key = key_resolution.get(key, (key, set()))[0]
+            merged_bucket.setdefault(target_key, tmpl)
+        templates_by_locale[loc] = merged_bucket
+
+    merged_surfaces: dict[str, set[str]] = {}
+    for key, surfs in raw.template_surfaces.items():
+        target_key, allowed_surfs = key_resolution.get(key, (key, set(surfs)))
+        merged_surfaces.setdefault(target_key, set()).update(allowed_surfs)
+
+    return templates_by_locale, merged_surfaces
+
+
 def _build_workflow_cards(
     raw: _RawCatalogPayloads,
     taxonomy: TaxonomyConfig,
@@ -1483,7 +1524,6 @@ def _build_workflow_cards(
     set[str],
     set[str],
 ]:
-    en_tmpls = raw.templates_by_locale.get("en", {})
     wf_item_by_uid: dict[str, Mapping[str, object]] = {}
     inactive_uids: set[str] = set()
     for item in raw.workflow_items:
@@ -1495,10 +1535,16 @@ def _build_workflow_cards(
             continue
         wf_item_by_uid[uid] = item
 
+    templates_by_locale, merged_surfaces = _reconcile_view_full_templates_with_workflow_items(
+        raw, wf_item_by_uid, inactive_uids
+    )
+    en_tmpls = templates_by_locale.get("en", {})
+
     all_uids = sorted((set(en_tmpls) | set(wf_item_by_uid)) - inactive_uids)
     cards: list[CatalogCard] = []
     active_uids: set[str] = set()
     active_names: set[str] = set()
+    searchable_names: set[str] = set()
     hidden_uids: set[str] = set()
     hidden_names: set[str] = set()
     hub_only_uids: set[str] = set()
@@ -1519,13 +1565,17 @@ def _build_workflow_cards(
         if tname:
             active_names.add(tname)
 
-        surfaces_set = set(raw.template_surfaces.get(uid, set()))
+        surfaces_set = set(merged_surfaces.get(uid, set()))
         surfaces_set.update(_as_str_tuple(ov.get("available_surfaces", doc.get("available_surfaces"))))
         surfaces_set.update(_as_str_tuple(tmpl.get("availableSurfaces")))
         if not (surfaces_set & SEARCHABLE_SURFACES):
             hub_only_uids.add(uid)
             hub_only_names.add(raw_name)
             continue
+
+        searchable_names.add(raw_name)
+        if tname:
+            searchable_names.add(tname)
 
         is_app_flag = _first_non_none_bool(ov.get("is_app"), doc.get("is_app"), tmpl.get("isApp"), default=False)
         raw_kind_hint = _first_non_empty(ov.get("template_kind"), doc.get("template_kind"), tmpl.get("templateKind"))
@@ -1554,9 +1604,10 @@ def _build_workflow_cards(
                 tmpl=tmpl,
                 ov=ov,
                 taxonomy=taxonomy,
-                templates_by_locale=raw.templates_by_locale,
+                templates_by_locale=templates_by_locale,
             )
         )
+    hub_only_names -= searchable_names
     return cards, active_uids, active_names, hidden_uids, hidden_names, hub_only_uids, hub_only_names
 
 
@@ -1607,7 +1658,6 @@ def _map_one_workflow_card(  # noqa: PLR0913
     )
     tcat_obj = doc.get("template_category")
     tcat_type = cast(Mapping[str, object], tcat_obj).get("type") if isinstance(tcat_obj, Mapping) else None
-    # RC-01: ``tmpl["mediaType"]`` is the preview-thumbnail format and is intentionally NOT consulted.
     mod_override = taxonomy.modality_overrides.get(raw_name) or taxonomy.modality_overrides.get(tname)
     out_type = infer_output_type(
         raw_name,
@@ -2188,7 +2238,6 @@ def fetch_ccc_snapshot(  # noqa: PLR0913
     snapshot_id: str | None = None,
     timeout_s: float = DEFAULT_HTTP_TIMEOUT_S,
 ) -> CatalogSnapshot:
-    """Fetch live CCC workflows and Desktop Starter Apps and map onto sorted ``CatalogCard``s."""
     base = ccc_base_url.strip().rstrip("/")
     if not base:
         raise CCCClientError("ccc_base_url must be non-empty")
@@ -2297,7 +2346,6 @@ def load_fixture_snapshot(
     overlay_path: Path | None = None,
     snapshot_id: str | None = None,
 ) -> CatalogSnapshot:
-    """Load an offline CCC catalog fixture JSON and map onto sorted ``CatalogCard``s."""
     if not fixture_path.is_file():
         raise CCCClientError(f"missing CCC fixture file: {fixture_path}")
     try:

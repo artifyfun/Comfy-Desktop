@@ -89,11 +89,14 @@ importers:
         specifier: 1.3.0-alpha.1
         version: 1.3.0-alpha.1(@vueuse/core@14.4.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/integrations@14.4.0(async-validator@4.2.5)(axios@1.13.6)(fuse.js@7.5.0)(vue@3.5.45(typescript@6.0.3)))(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(tailwindcss@4.3.5)(typescript@6.0.3)(vue-component-type-helpers@3.3.14)(vue@3.5.45(typescript@6.0.3))
       '@comfyorg/shell-ui':
-        specifier: 0.6.0
-        version: 0.6.0(@comfyorg/desktop-host-contract@packages+host-contract)(@vue/devtools-api@8.2.1)(@vueuse/integrations@14.4.0(async-validator@4.2.5)(axios@1.13.6)(fuse.js@7.5.0)(vue@3.5.45(typescript@6.0.3)))(tailwindcss@4.3.5)(typescript@6.0.3)(vue-component-type-helpers@3.3.14)
+        specifier: 0.7.0
+        version: 0.7.0(@comfyorg/desktop-host-contract@packages+host-contract)(@vue/devtools-api@8.2.1)(@vueuse/integrations@14.4.0(async-validator@4.2.5)(axios@1.13.6)(fuse.js@7.5.0)(vue@3.5.45(typescript@6.0.3)))(tailwindcss@4.3.5)(typescript@6.0.3)(vue-component-type-helpers@3.3.14)
       '@datadog/datadog-ci':
         specifier: ^5.27.0
         version: 5.27.0
+      '@electron/asar':
+        specifier: 3.4.1
+        version: 3.4.1
       '@electron/rebuild':
         specifier: ^4.2.1
         version: 4.2.1
@@ -409,8 +412,8 @@ packages:
       vue-component-type-helpers:
         optional: true
 
-  '@comfyorg/shell-ui@0.6.0':
-    resolution: {integrity: sha512-6VzDvan3tUWvlAw2UyvxSjeUWkv48dMHW/XD5T43sb9ja50lP1ylGE9V14YV51WYnhTEEf3b5Do86IXNLNpBRg==}
+  '@comfyorg/shell-ui@0.7.0':
+    resolution: {integrity: sha512-GhQ+drLtlxyOI72Cq3hrf2P/yE3o8H9uQqSoeBx4iVmscM9vLseio2CwpKPiTM3Nn7xDgfYbtUNsztfSFApFUA==}
     peerDependencies:
       '@comfyorg/desktop-host-contract': 0.1.0
 
@@ -3250,8 +3253,8 @@ packages:
     engines: {node: '>= 4.4.x'}
     hasBin: true
 
-  needle@3.5.0:
-    resolution: {integrity: sha512-jaQyPKKk2YokHrEg+vFDYxXIHTCBgiZwSHOoVx/8V3GIBS8/VN6NdVRmg8q1ERtPkMvmOvebsgga4sAj5hls/w==}
+  needle@3.5.2:
+    resolution: {integrity: sha512-J/5SQ98P+1zuGyoWYQQSm2SXI18RLYAcAogphaKURQsiz3RLjfFKbNP8u2QqQXbGmhSiXL3H6MpOcAHCXFWVew==}
     engines: {node: '>= 4.4.x'}
     hasBin: true
 
@@ -4466,7 +4469,7 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@comfyorg/shell-ui@0.6.0(@comfyorg/desktop-host-contract@packages+host-contract)(@vue/devtools-api@8.2.1)(@vueuse/integrations@14.4.0(async-validator@4.2.5)(axios@1.13.6)(fuse.js@7.5.0)(vue@3.5.45(typescript@6.0.3)))(tailwindcss@4.3.5)(typescript@6.0.3)(vue-component-type-helpers@3.3.14)':
+  '@comfyorg/shell-ui@0.7.0(@comfyorg/desktop-host-contract@packages+host-contract)(@vue/devtools-api@8.2.1)(@vueuse/integrations@14.4.0(async-validator@4.2.5)(axios@1.13.6)(fuse.js@7.5.0)(vue@3.5.45(typescript@6.0.3)))(tailwindcss@4.3.5)(typescript@6.0.3)(vue-component-type-helpers@3.3.14)':
     dependencies:
       '@comfyorg/design-system': 1.3.0-alpha.1(@vueuse/core@14.4.0(vue@3.5.45(typescript@6.0.3)))(@vueuse/integrations@14.4.0(async-validator@4.2.5)(axios@1.13.6)(fuse.js@7.5.0)(vue@3.5.45(typescript@6.0.3)))(reka-ui@2.11.0(vue@3.5.45(typescript@6.0.3)))(tailwindcss@4.3.5)(typescript@6.0.3)(vue-component-type-helpers@3.3.14)(vue@3.5.45(typescript@6.0.3))
       '@comfyorg/desktop-host-contract': link:packages/host-contract
@@ -7092,7 +7095,7 @@ snapshots:
       graceful-fs: 4.2.12
       make-dir: 5.1.0
       mime: 1.6.0
-      needle: 3.5.0
+      needle: 3.5.2
       probe-image-size: 7.5.0
       source-map: 0.6.1
     transitivePeerDependencies:
@@ -7335,7 +7338,7 @@ snapshots:
       - supports-color
     optional: true
 
-  needle@3.5.0:
+  needle@3.5.2:
     dependencies:
       iconv-lite: 0.6.3
       sax: 1.6.1

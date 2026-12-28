@@ -70,6 +70,8 @@ vi.mock('../settings', async (importOriginal) => {
   }
 })
 
+import { confirmHostWindowClose } from './createHostWindow'
+import { forgetAgreedWork, workStoppedBy } from './interruptedWork'
 import { trackUnfinishedShares } from '../devplatform/unfinishedShares'
 import * as ipc from '../lib/ipc'
 import { _beginLaunch, _endLaunch, _runningSessions, type SessionInfo } from '../lib/ipc/shared'
@@ -83,7 +85,7 @@ import {
 import {
   closeAllHostWindows,
   confirmAndCloseAllHostWindows,
-  confirmAndCloseHostWindow,
+  confirmCloseInstanceWindow,
   detachOrphanedInstallHosts,
   preClearedClose,
   returnToDashboard
@@ -131,7 +133,20 @@ function makeEntry(window: FakeWindow): ComfyWindowEntry {
   }
 }
 
+async function confirmAndCloseHostWindow(window: Electron.BrowserWindow): Promise<void> {
+  const entry = [...comfyWindows.values()].find((candidate) => candidate.window === window)!
+  if (
+    await confirmHostWindowClose(window, entry.windowKey, {
+      consultPanelRendererClose: async () => 'defer',
+      confirmCloseInstanceWindow,
+      preClearedClose
+    })
+  )
+    window.close()
+}
+
 beforeEach(() => {
+  forgetAgreedWork()
   comfyWindows.clear()
   _runningSessions.clear()
 })
@@ -315,24 +330,35 @@ describe('closing the last Desktop window while an app uses a ComfyUI Desktop st
     })
   })
 
-  it('names an unfinished share in the same question, and Cancel keeps the window', async () => {
-    mocks.appsBuildRunning = false
-    mocks.confirmBeforeClosing = false
-    mocks.agrees = false
-    trackUnfinishedShares(() => [{ id: 'studio', name: 'Studio', stopsWithPanel: null }])
-    onTestFinished(() => trackUnfinishedShares(() => []))
-    const win = openDashboard()
+  it.each([
+    [false, "Studio hasn't finished sharing. Closing stops it. This quits Comfy."],
+    [
+      true,
+      "Studio hasn't finished sharing. It continues when you open Comfy again. This quits Comfy."
+    ]
+  ])(
+    'names an unfinished share (continues: %s), and Cancel keeps the window',
+    async (continuesNextStart, message) => {
+      mocks.appsBuildRunning = false
+      mocks.confirmBeforeClosing = false
+      mocks.agrees = false
+      trackUnfinishedShares(() => [
+        { id: 'studio', name: 'Studio', continuesNextStart, stopsWithPanel: null }
+      ])
+      onTestFinished(() => trackUnfinishedShares(() => []))
+      const win = openDashboard()
 
-    await confirmAndCloseHostWindow(win as unknown as Electron.BrowserWindow)
+      await confirmAndCloseHostWindow(win as unknown as Electron.BrowserWindow)
 
-    expect(mocks.asked).toHaveLength(1)
-    expect(mocks.asked[0]?.spec).toMatchObject({
-      title: 'Close anyway?',
-      message: "Studio hasn't finished sharing. Closing stops it. This quits Comfy.",
-      confirmLabel: 'Close'
-    })
-    expect(win.closed).toBe(false)
-  })
+      expect(mocks.asked).toHaveLength(1)
+      expect(mocks.asked[0]?.spec).toMatchObject({
+        title: 'Close anyway?',
+        message,
+        confirmLabel: 'Close window'
+      })
+      expect(win.closed).toBe(false)
+    }
+  )
 
   it('stops that ComfyUI and closes once the person agrees', async () => {
     const win = openDashboard()
@@ -511,6 +537,26 @@ describe('quitting while a ComfyUI runs with no window', () => {
       { label: zh.quitDesktop.operations, items: ['Studio'] },
       { label: zh.quitDesktop.downloads, items: ['model.safetensors'] }
     ])
+  })
+
+  it('asks about unfinished work and the running build once, before quitting', async () => {
+    const entry = makeEntry(makeWindow())
+    entry.installationId = 'studio'
+    entry.titleBarText = 'Studio'
+    entry.sourceCategory = 'local'
+    comfyWindows.set(entry.windowKey, entry)
+    trackUnfinishedShares(() => [
+      { id: 'share', name: 'Studio', continuesNextStart: false, stopsWithPanel: null }
+    ])
+    onTestFinished(() => trackUnfinishedShares(() => []))
+    const quit = vi.fn()
+
+    await confirmAndCloseAllHostWindows(null, quit)
+
+    expect(mocks.asked).toHaveLength(1)
+    expect(mocks.asked[0]?.spec.message).toContain('Quitting stops it.')
+    expect(quit).toHaveBeenCalledTimes(1)
+    expect(workStoppedBy('quit')).toEqual([])
   })
 
   it('with keepComfyRunningWhenWindowCloses off, quits without asking, as only windows are counted', async () => {

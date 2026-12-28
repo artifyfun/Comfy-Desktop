@@ -149,6 +149,7 @@ import {
   reportedRunPages,
   runningAppCount,
   runningApps,
+  runningAppsOnQuit,
   sendAppOutputAction,
   titleBarApps,
   showAppOutputs,
@@ -1637,6 +1638,25 @@ describe('keeping apps running in the background', () => {
       noteAppPageRuns(page, [STOPPABLE])
     })
 
+    it('distinguishes a new run of the same app when checking quit again', () => {
+      noteAppPageRunning(page, true)
+      const first = runningAppsOnQuit()
+      expect(first).toHaveLength(1)
+      noteAppPageRunning(page, false)
+      noteAppPageRunning(page, true)
+      expect(runningAppsOnQuit()).not.toEqual(first)
+    })
+
+    it('keeps quit consent across progress updates but not a replacement run', () => {
+      noteAppPageRunning(page, true)
+      const first = runningAppsOnQuit()
+      noteAppPageRuns(page, [{ ...STOPPABLE, progress: 0.5 }])
+      expect(runningAppsOnQuit()).toEqual(first)
+      noteAppPageRuns(page, [{ ...STOPPABLE, state: 'done' }])
+      noteAppPageRuns(page, [STOPPABLE])
+      expect(runningAppsOnQuit()).not.toEqual(first)
+    })
+
     it('keeps the same life while a run goes on and after it ends', () => {
       const life = lifeOfR1()
       noteAppPageRuns(page, [{ ...STOPPABLE, progress: 0.5 }])
@@ -2630,6 +2650,98 @@ describe('an app with a page_test', () => {
     expect(openedEvents()).toEqual([
       [APP_OPENED_EVENT, { app_id: CUTOUT, page_test_key: KEY, page_test_variant: 'comfy' }],
       [APP_OPENED_EVENT, { app_id: UPSCALE }]
+    ])
+  })
+
+  it('attaches sanitized search attribution to the single app_opened telemetry event', async () => {
+    expect(
+      await showAppPage(
+        panelContents(),
+        CUTOUT,
+        { ...PLACEMENT, justOpened: true },
+        {
+          searchAttribution: {
+            searchId: 'srch_123',
+            searchSessionId: 'sess_456',
+            searchArm: 'treatment',
+            searchEngine: 'semantic_v1',
+            openSource: 'launcher_search',
+            popoverLayout: 'split_preview',
+            position: 0,
+            rank: 0,
+            resourceUid: 'bc34aa12-781e-41d1-8c21-5505e78f046e',
+            templateId: 'bc34aa12-781e-41d1-8c21-5505e78f046e',
+            recordType: 'app',
+            fromPage: 'home',
+            inputMethod: 'typed',
+            resultsToPickMs: 842.4,
+            sessionMs: 1930.8
+          }
+        }
+      )
+    ).toBe('loading')
+
+    expect(
+      await showAppPage(
+        panelContents(),
+        CUTOUT,
+        { ...PLACEMENT, justOpened: false },
+        {
+          searchAttribution: {
+            searchId: 'srch_ignored_on_resize'
+          }
+        }
+      )
+    ).toBe('loading')
+
+    expect(openedEvents()).toEqual([
+      [
+        APP_OPENED_EVENT,
+        {
+          app_id: CUTOUT,
+          search_id: 'srch_123',
+          search_session_id: 'sess_456',
+          search_arm: 'treatment',
+          search_engine: 'semantic_v1',
+          open_source: 'launcher_search',
+          popover_layout: 'split_preview',
+          position: 0,
+          rank: 0,
+          resource_uid: 'bc34aa12-781e-41d1-8c21-5505e78f046e',
+          template_id: 'bc34aa12-781e-41d1-8c21-5505e78f046e',
+          record_type: 'app',
+          from_page: 'home',
+          input_method: 'typed',
+          results_to_pick_ms: 842,
+          session_ms: 1931
+        }
+      ]
+    ])
+  })
+
+  it('drops invalid popoverLayout values from app_opened search attribution (P1-7)', async () => {
+    expect(
+      await showAppPage(
+        panelContents(),
+        CUTOUT,
+        { ...PLACEMENT, justOpened: true },
+        {
+          searchAttribution: {
+            searchId: 'srch_bad_layout',
+            popoverLayout: 'bogus_layout' as unknown as 'split_preview'
+          }
+        }
+      )
+    ).toBe('loading')
+
+    expect(openedEvents()).toEqual([
+      [
+        APP_OPENED_EVENT,
+        {
+          app_id: CUTOUT,
+          search_id: 'srch_bad_layout'
+        }
+      ]
     ])
   })
 })
